@@ -10,22 +10,22 @@
 
 ---
 
-## 👨‍💻 About the Author
+## About the Author
 
 **Ali AlEnezi**  
 🔒 Cybersecurity Specialist | Kuwait  
 🎓 SANS/GIAC Certified Security Professional  
 
-- 📧 Email: [site@hotmail.com](mailto:site@hotmail.com)
-- 💼 LinkedIn: [linkedin.com/in/alenizi](https://www.linkedin.com/in/alenizi/)
-- 🌍 Location: Kuwait
-- 🏢 Expertise: Financial Services & Banking Cybersecurity
+- Email: [site@hotmail.com](mailto:site@hotmail.com)
+- LinkedIn: [linkedin.com/in/alenizi](https://www.linkedin.com/in/alenizi/)
+- Location: Kuwait
+- Expertise: Financial Services & Banking Cybersecurity
 
 ---
 
-## 📋 Repository Contents
+## Repository Contents
 
-### 🔍 Advanced Hunting Query Categories
+### Advanced Hunting Query Categories
 
 | Category | Queries | Description | Specialization |
 |----------|---------|-------------|----------------|
@@ -36,13 +36,13 @@
 | 🌍 **MENA Regional** | 15+ | Regional APTs, Geopolitical threats | Local threat intelligence |
 | 🏦 **Financial Services** | 25+ | ATM security, SWIFT, Core banking | Banking-specific threats |
 
-### 🛠️ Automation and Tools
+### Automation and Tools
 - **PowerShell Scripts** - Query deployment and management automation
 - **Performance Optimization** - Query tuning and optimization guides
 - **Custom Detection Rules** - Ready-to-deploy detection rule templates
 - **Integration Guides** - Microsoft Sentinel, SIEM, and API integration
 
-### 📚 Documentation and Guides
+### Documentation and Guides
 - **Deployment Guidelines** - Enterprise deployment best practices
 - **Customization Guides** - Environment-specific adaptation instructions
 - **MITRE ATT&CK Mapping** - Complete framework coverage and mapping
@@ -50,7 +50,7 @@
 
 ---
 
-## 🚀 Quick Start Guide
+## Quick Start Guide
 
 ### Prerequisites
 - Microsoft 365 Defender portal access with Advanced Hunting permissions
@@ -82,9 +82,9 @@
 
 ---
 
-## 🌟 Featured Query Examples
+## Featured Query Examples
 
-### 🏦 Banking-Specific: ATM Malware Detection
+### Banking-Specific: ATM Malware Detection
 ```kql
 // ATM-specific malware detection
 // Monitors for suspicious processes targeting ATM software and hardware interfaces
@@ -99,7 +99,7 @@ DeviceProcessEvents
 | order by Timestamp desc
 ```
 
-### 🌍 MENA Regional: APT Group Detection
+### MENA Regional: APT Group Detection
 ```kql
 // MuddyWater APT activity detection
 // Known for PowerShell-based attacks targeting MENA organizations
@@ -112,7 +112,7 @@ DeviceProcessEvents
 | order by Timestamp desc
 ```
 
-### 📧 Email Security: Executive Impersonation
+### Email Security: Executive Impersonation
 ```kql
 // Executive impersonation and BEC detection
 EmailEvents
@@ -126,7 +126,7 @@ EmailEvents
 
 ---
 
-## 📊 Query Statistics
+## Query Statistics
 
 ### Coverage Metrics
 - **Total Queries**: 135+ production-ready queries
@@ -143,7 +143,7 @@ EmailEvents
 
 ---
 
-## 🎯 Specialized Focus Areas
+## Specialized Focus Areas
 
 ### Financial Services Security
 Our banking and financial services queries provide specialized detection for:
@@ -176,7 +176,7 @@ Comprehensive APT detection covering:
 
 ---
 
-## 🛠️ Automation and Integration
+## Automation and Integration
 
 ### PowerShell Automation Suite
 Comprehensive automation tools for enterprise deployment:
@@ -202,7 +202,7 @@ Comprehensive automation tools for enterprise deployment:
 
 ---
 
-## 📈 Performance and Optimization
+## Performance and Optimization
 
 ### Query Performance Standards
 All queries meet enterprise performance requirements:
@@ -225,7 +225,7 @@ DeviceProcessEvents
 
 ---
 
-## 🤝 Community and Contributions
+## Community and Contributions
 
 ### Contributing Guidelines
 We welcome contributions from the global cybersecurity community:
@@ -252,7 +252,7 @@ Contributors receive recognition through:
 
 ---
 
-## 🏆 Industry Recognition
+## Industry Recognition
 
 ### Community Impact
 - **10,000+ downloads** across all query categories
@@ -268,7 +268,7 @@ Contributors receive recognition through:
 
 ---
 
-## 📚 Learning Resources
+## Learning Resources
 
 ### Microsoft Documentation
 - [Advanced Hunting Overview](https://docs.microsoft.com/en-us/microsoft-365/security/defender/advanced-hunting-overview)
@@ -287,17 +287,17 @@ Contributors receive recognition through:
 
 ---
 
-## ⚖️ Legal and Compliance
+## Legal and Compliance
 
 ### Licensing
 This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
 
 ### Disclaimer and Usage Terms
-- 🔍 **Testing Required**: Always test queries in non-production environments first
-- 🛡️ **No Warranty**: Queries provided as-is without warranty of any kind
-- 🔒 **Compliance**: Ensure compliance with local regulations and organizational policies
-- 📊 **Privacy**: Respect data protection and privacy requirements
-- 🎯 **Responsible Use**: Use for legitimate security purposes only
+- **Testing Required**: Always test queries in non-production environments first
+- **No Warranty**: Queries provided as-is without warranty of any kind
+- **Compliance**: Ensure compliance with local regulations and organizational policies
+- **Privacy**: Respect data protection and privacy requirements
+- **Responsible Use**: Use for legitimate security purposes only
 
 ### Data Privacy Considerations
 - Anonymize sensitive data in examples and documentation
@@ -307,13 +307,13 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 
 ---
 
-## 📞 Contact and Support
+## Contact and Support
 
 ### Getting Help
-- 💬 **GitHub Issues**: For bug reports, feature requests, and technical questions
-- 📧 **Email**: [site@hotmail.com](mailto:site@hotmail.com) for direct contact
-- 💼 **LinkedIn**: [Ali AlEnezi](https://www.linkedin.com/in/alenizi/) for professional networking
-- 🌐 **Website**: [Coming Soon] - Dedicated project website and blog
+- **GitHub Issues**: For bug reports, feature requests, and technical questions
+- **Email**: [site@hotmail.com](mailto:site@hotmail.com) for direct contact
+- **LinkedIn**: [Ali AlEnezi](https://www.linkedin.com/in/alenizi/) for professional networking
+- **Website**: [Coming Soon] - Dedicated project website and blog
 
 ### Professional Services
 Available for consulting and training:
@@ -324,7 +324,7 @@ Available for consulting and training:
 
 ---
 
-## 🚀 Roadmap and Future Development
+## Roadmap and Future Development
 
 ### Planned Features
 - [ ] **Interactive web dashboard** for query exploration and testing
@@ -348,7 +348,7 @@ Available for consulting and training:
 
 ---
 
-## 🎖️ Acknowledgments
+## Acknowledgments
 
 ### Contributors and Community
 Special thanks to the global cybersecurity community, Microsoft security teams, and regional CERT organizations who have contributed insights, feedback, and validation for these hunting queries.
@@ -361,7 +361,7 @@ Special thanks to the global cybersecurity community, Microsoft security teams, 
 
 ---
 
-**⚡ Built with ❤️ by 3li.info**
+**By 3li.info**
 
 *Securing organizations worldwide through collaborative threat hunting and knowledge sharing*
 
