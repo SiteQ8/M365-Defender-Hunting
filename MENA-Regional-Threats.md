@@ -184,7 +184,7 @@ union DeviceProcessEvents, DeviceNetworkEvents
 | where Timestamp > ago(24h)
 | where DeviceName has_any (
     "SCADA", "HMI", "PLC", "RTU",        // Industrial control systems
-    "ARAMCO", "ADNOC", "KOC", "QP",      // Major regional energy companies
+    "ARAMCO", "ADNOC", "DEMOENERGY-A", "QP", // Major regional energy companies (DEMOENERGY-A is a fictional placeholder)
     "REFINERY", "PIPELINE", "DRILLING"    // Infrastructure keywords
 ) or ProcessCommandLine has_any (
     "Wonderware",       // SCADA software
@@ -238,7 +238,7 @@ union DeviceProcessEvents, DeviceNetworkEvents
 EmailEvents
 | where Timestamp > ago(24h)
 | where RecipientEmailAddress has_any (
-    "@nbk.com", "@cbk.com.kw",     // Kuwait
+    "@demobank-a.example", "@cbk.gov.kw", // Kuwait (demobank-a.example is a fictional placeholder)
     "@samba.com", "@alrajhi-bank.com", "@riyadbank.com",  // Saudi Arabia
     "@adcb.com", "@nbad.com", "@fab.ae",                  // UAE  
     "@qnb.com", "@cbq.qa",                                // Qatar
@@ -402,7 +402,7 @@ DeviceLogonEvents
 | where Timestamp > ago(24h)  
 | where DeviceName has_any (
     "TELECOM", "MOBILE", "STC", "ETISALAT", 
-    "OOREDOO", "ZAIN", "DU", "VIVA", "ORANGE"
+    "DEMOTEL-B", "DEMOTEL-A", "DU", "DEMOTEL-C", "ORANGE"  // DEMOTEL names are fictional placeholders
 ) or AccountName has_any (
     "telecom", "network", "radius", "diameter",
     "hss", "mme", "sgw", "pgw"  // 4G/5G core network elements
@@ -487,8 +487,9 @@ EmailEvents
 // Kuwait government and critical infrastructure
 | where RecipientEmailAddress has_any (
     ".gov.kw", "@kuna.net.kw", "@cbk.gov.kw",
-    "@nbk.com", "@kfh.com", "@warba.com",
-    "@knpc.com", "@koc.com.kw", "@equate.com"
+    "@demobank-a.example", "@demobank-b.example", "@demobank-c.example",
+    "@demoenergy-a.example", "@demoenergy-b.example", "@demoenergy-c.example"
+    // The .example addresses are fictional placeholders: put your own organisation's domains here
 )
 ```
 
