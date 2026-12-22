@@ -1,3 +1,5 @@
+// ATM malware, the first query of Banking-Specific-Queries.md
+// ParentProcessName is not a column of this table: write InitiatingProcessFileName before you run it.
 DeviceProcessEvents
 | where Timestamp > ago(24h)
 | where DeviceName has_any ("ATM", "NCR", "DIEBOLD", "WINCOR")

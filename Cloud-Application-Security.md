@@ -1,30 +1,28 @@
-# Cloud Application Security Queries
+# SharePoint, Teams, Exchange and Power Platform
 
-## Overview
-Advanced hunting queries for Microsoft 365 cloud applications including SharePoint, OneDrive, Teams, and Exchange Online. These queries focus on data exfiltration, unauthorized access, and cloud-specific attack vectors.
+Twelve queries on what people do in SharePoint, OneDrive, Teams, Exchange Online and Power Platform. All of them read Defender for Cloud Apps, and one also reads the sign-in log.
 
-**Author**: Ali AlEnezi
-**Last Updated**: September 2025  
-**MITRE ATT&CK Coverage**: T1020, T1041, T1567, T1537, T1530, T1114  
+The names of the actions differ from tenant to tenant. See yours first with `CloudAppEvents | summarize count() by Application, ActionType`.
 
----
+The details of an event, such as the site, the recipient or the parameters of a rule, are kept in `RawEventData`. These queries look for them in `AdditionalFields`. When one of those columns comes back empty, change the one to the other.
 
-## 📁 SharePoint and OneDrive Security
+## A large download
 
-### Mass Data Download Detection
-**Description**: Detects suspicious bulk downloads from SharePoint and OneDrive that may indicate data exfiltration.  
-**MITRE ATT&CK**: T1020 (Automated Exfiltration), T1567.002 (Exfiltration to Cloud Storage)  
-**Use Case**: Identify potential data theft or unauthorized bulk access
+Fifty downloads, or twenty documents, by one person within an hour.
+
+Reads `CloudAppEvents`. ATT&CK T1020, T1567.002.
+
+**Worth changing.** The size is worked out from the address of the site and stays empty. Go by the number of files.
 
 ```kql
-// Mass data download and exfiltration detection
+// A large download
 CloudAppEvents
 | where Timestamp > ago(24h)
 | where Application in ("Microsoft SharePoint Online", "Microsoft OneDrive for Business")
 | where ActionType in ("FileDownloaded", "FileSyncDownloadedFull", "FileDownloadedViaMobileApp")
 | extend FileExtension = extract(@"\.([^.]+)$", 1, ObjectName)
 | extend FileSizeMB = round(todouble(AdditionalFields.SiteUrl) / 1024 / 1024, 2)
-| summarize 
+| summarize
     DownloadCount = count(),
     TotalSizeMB = sum(FileSizeMB),
     UniqueFiles = dcount(ObjectName),
@@ -35,7 +33,7 @@ CloudAppEvents
     IPs = make_set(IPAddress)
     by AccountDisplayName, bin(Timestamp, 1h)
 | where DownloadCount >= 50 or TotalSizeMB >= 500 or SensitiveFiles >= 20
-| extend ExfiltrationScore = 
+| extend ExfiltrationScore =
     (iff(DownloadCount > 100, 4, 2) +
      iff(TotalSizeMB > 1000, 3, 1) +
      iff(TimeSpan < 60, 3, 0) +  // Rapid downloads
@@ -43,7 +41,7 @@ CloudAppEvents
      iff(array_length(IPs) > 1, 1, 0) +  // Multiple IPs
      iff(array_length(Sites) > 5, 1, 0))  // Multiple sites
 | where ExfiltrationScore >= 5
-| project 
+| project
     TimeWindow = Timestamp,
     AccountDisplayName,
     ExfiltrationScore,
@@ -57,12 +55,14 @@ CloudAppEvents
 | order by ExfiltrationScore desc, DownloadCount desc
 ```
 
-### External Sharing Abuse Detection
-**Description**: Identifies suspicious external sharing activities that may lead to data exposure.  
-**MITRE ATT&CK**: T1537 (Transfer Data to Cloud Account)
+## Sharing with outsiders
+
+What one person shared within four hours: three links that open for anyone, more than ten documents, or more than twenty-five shares of any kind.
+
+Reads `CloudAppEvents`. ATT&CK T1537.
 
 ```kql
-// External sharing and data exposure detection
+// Sharing with outsiders
 CloudAppEvents
 | where Timestamp > ago(24h)
 | where Application in ("Microsoft SharePoint Online", "Microsoft OneDrive for Business")
@@ -77,7 +77,7 @@ CloudAppEvents
 | extend ExternalDomain = extract(@"@(.+)$", 1, tostring(AdditionalFields.TargetUserOrGroupName))
 | extend FileExtension = extract(@"\.([^.]+)$", 1, ObjectName)
 | where ExternalDomain !in ("company.com", "organization.org")  // Replace with your domains
-| summarize 
+| summarize
     SharingEvents = count(),
     ShareTypes = make_set(ShareType),
     ExternalDomains = make_set(ExternalDomain),
@@ -87,14 +87,14 @@ CloudAppEvents
     Sites = make_set(AdditionalFields.SiteUrl)
     by AccountDisplayName, bin(Timestamp, 4h)
 | where SharingEvents >= 10 or AnonymousLinks >= 3 or SensitiveFiles >= 5
-| extend SharingRisk = 
+| extend SharingRisk =
     (iff(SharingEvents > 25, 4, 2) +
      iff(AnonymousLinks > 5, 4, iff(AnonymousLinks > 0, 2, 0)) +
      iff(SensitiveFiles > 10, 3, 1) +
      iff(array_length(ExternalDomains) > 5, 2, 0) +
      iff(ExternalDomains has_any ("gmail.com", "hotmail.com", "yahoo.com"), 1, 0))
 | where SharingRisk >= 5
-| project 
+| project
     TimeWindow = Timestamp,
     AccountDisplayName,
     SharingRisk,
@@ -107,12 +107,14 @@ CloudAppEvents
 | order by SharingRisk desc, SharingEvents desc
 ```
 
-### Ransomware File Pattern Detection
-**Description**: Detects file modification patterns consistent with ransomware encryption.  
-**MITRE ATT&CK**: T1486 (Data Encrypted for Impact)
+## Ransomware in shared files
+
+Within half an hour, five files with an ending such as .locked or a name such as how_to_decrypt, or a wave of renames.
+
+Reads `CloudAppEvents`. ATT&CK T1486.
 
 ```kql
-// Ransomware file encryption pattern detection
+// Ransomware in shared files
 CloudAppEvents
 | where Timestamp > ago(6h)
 | where Application in ("Microsoft SharePoint Online", "Microsoft OneDrive for Business")
@@ -127,7 +129,7 @@ CloudAppEvents
     "readme", "decrypt", "ransom", "recovery", "unlock",
     "how_to_decrypt", "restore_files", "files_encrypted"
 )
-| summarize 
+| summarize
     TotalFileChanges = count(),
     SuspiciousFiles = countif(SuspiciousExtension or RansomwareFileName),
     FileTypes = make_set(FileExtension),
@@ -142,14 +144,14 @@ CloudAppEvents
     (RenamedFiles >= 20 and TimeSpan < 30) or
     (ModifiedFiles >= 50 and TimeSpan < 60)
 )
-| extend RansomwareScore = 
+| extend RansomwareScore =
     (iff(SuspiciousFiles > 10, 5, iff(SuspiciousFiles > 0, 3, 0)) +
      iff(RenamedFiles > 50, 4, iff(RenamedFiles > 20, 2, 0)) +
      iff(TimeSpan < 15, 3, iff(TimeSpan < 30, 2, 0)) +
      iff(DeletedFiles > 10, 2, 0) +
      iff(AffectedSites > 1, 1, 0))
 | where RansomwareScore >= 5
-| project 
+| project
     TimeWindow = Timestamp,
     AccountDisplayName,
     RansomwareScore,
@@ -163,25 +165,23 @@ CloudAppEvents
 | order by RansomwareScore desc, TotalFileChanges desc
 ```
 
----
+## Files leaving by way of Teams
 
-## 💬 Microsoft Teams Security
+Twenty actions, ten uploads or five documents within two hours, in chats that include someone from outside. One more sign, such as a free mail address, brings the person into the list.
 
-### Teams Data Exfiltration Detection
-**Description**: Monitors for suspicious data sharing and file transfers in Microsoft Teams.  
-**MITRE ATT&CK**: T1041 (Exfiltration Over C2 Channel), T1567 (Exfiltration Over Web Service)
+Reads `CloudAppEvents`. ATT&CK T1567.
 
 ```kql
-// Teams data exfiltration and suspicious file sharing
+// Files leaving by way of Teams
 CloudAppEvents
 | where Timestamp > ago(24h)
 | where Application == "Microsoft Teams"
 | where ActionType in ("FileUploaded", "FileShared", "MessageSent", "ChatCreated")
 | extend FileExtension = extract(@"\.([^.]+)$", 1, ObjectName)
-| extend ExternalUser = iff(AdditionalFields.ParticipantInfo has "@", 
+| extend ExternalUser = iff(AdditionalFields.ParticipantInfo has "@",
                            extract(@"@(.+)$", 1, tostring(AdditionalFields.ParticipantInfo)), "")
 | where ExternalUser !in ("", "company.com", "organization.org")  // Replace with your domains
-| summarize 
+| summarize
     Activities = count(),
     FileUploads = countif(ActionType == "FileUploaded"),
     FilesShared = countif(ActionType == "FileShared"),
@@ -192,14 +192,14 @@ CloudAppEvents
     Chats = dcount(AdditionalFields.ChatName)
     by AccountDisplayName, bin(Timestamp, 2h)
 | where Activities >= 20 or FileUploads >= 10 or SensitiveFiles >= 5
-| extend TeamsExfilRisk = 
+| extend TeamsExfilRisk =
     (iff(FileUploads > 20, 4, 2) +
      iff(SensitiveFiles > 10, 3, 1) +
      iff(array_length(ExternalDomains) > 3, 2, 0) +
      iff(ExternalDomains has_any ("gmail.com", "outlook.com", "yahoo.com"), 1, 0) +
      iff(Chats > 5, 1, 0))
 | where TeamsExfilRisk >= 4
-| project 
+| project
     TimeWindow = Timestamp,
     AccountDisplayName,
     TeamsExfilRisk,
@@ -212,21 +212,23 @@ CloudAppEvents
 | order by TeamsExfilRisk desc, FileUploads desc
 ```
 
-### Teams External Access Abuse
-**Description**: Detects abuse of Teams external access and guest user interactions.  
-**MITRE ATT&CK**: T1199 (Trusted Relationship)
+## Guests in Teams
+
+Five guests, three new teams or ten such actions by one person within four hours.
+
+Reads `CloudAppEvents`. ATT&CK T1199.
 
 ```kql
-// Teams external access and guest user abuse
+// Guests in Teams
 CloudAppEvents
 | where Timestamp > ago(24h)
 | where Application == "Microsoft Teams"
 | where ActionType in ("MemberAdded", "GuestAdded", "TeamCreated", "ChannelCreated")
-| extend GuestUser = iff(AdditionalFields.Members has "#EXT#", 
+| extend GuestUser = iff(AdditionalFields.Members has "#EXT#",
                         extract(@"([^#]+)#EXT#", 1, tostring(AdditionalFields.Members)), "")
 | extend ExternalDomain = extract(@"@(.+)_", 1, GuestUser)
 | where isnotempty(GuestUser) or ActionType in ("TeamCreated", "ChannelCreated")
-| summarize 
+| summarize
     ExternalActivities = count(),
     GuestsAdded = countif(ActionType == "GuestAdded"),
     TeamsCreated = countif(ActionType == "TeamCreated"),
@@ -235,13 +237,13 @@ CloudAppEvents
     Teams = make_set(AdditionalFields.TeamName)
     by AccountDisplayName, bin(Timestamp, 4h)
 | where GuestsAdded >= 5 or TeamsCreated >= 3 or ExternalActivities >= 10
-| extend ExternalAccessRisk = 
+| extend ExternalAccessRisk =
     (iff(GuestsAdded > 10, 4, 2) +
      iff(TeamsCreated > 5, 3, 1) +
      iff(array_length(ExternalDomains) > 5, 2, 0) +
      iff(ExternalDomains has_any ("gmail.com", "outlook.com"), 1, 0))
 | where ExternalAccessRisk >= 3
-| project 
+| project
     TimeWindow = Timestamp,
     AccountDisplayName,
     ExternalAccessRisk,
@@ -253,16 +255,16 @@ CloudAppEvents
 | order by ExternalAccessRisk desc, GuestsAdded desc
 ```
 
----
+## Forwarding and transport rules
 
-## 📧 Exchange Online Security
+An inbox rule or a transport rule that sends mail out. A transport rule applies to the whole organisation, so it scores higher.
 
-### Email Forwarding Rule Abuse
-**Description**: Detects creation of suspicious email forwarding rules for data exfiltration.  
-**MITRE ATT&CK**: T1114.003 (Email Forwarding Rule)
+Reads `CloudAppEvents`, `SigninLogs`. ATT&CK T1114.003.
+
+**Worth changing.** The display name of an account is not its sign-in name, so the join finds nobody. Join `AccountObjectId` with `UserId`.
 
 ```kql
-// Email forwarding rule creation and abuse
+// Forwarding and transport rules
 CloudAppEvents
 | where Timestamp > ago(24h)
 | where Application == "Microsoft Exchange Online"
@@ -278,14 +280,14 @@ CloudAppEvents
     | where RiskLevelDuringSignIn in ("high", "medium")
     | summarize RiskyLogins = count() by UserPrincipalName
 ) on $left.AccountDisplayName == $right.UserPrincipalName
-| extend ForwardingRisk = 
+| extend ForwardingRisk =
     (iff(ExternalDomain in ("gmail.com", "outlook.com", "yahoo.com"), 3, 1) +
      iff(RuleName has_any (".", " ", "temp", "test") or strlen(RuleName) < 5, 2, 0) +
      iff(RuleConditions has_any ("all", "*", ""), 2, 0) +  // Rules that forward all emails
      iff(RiskyLogins > 0, 2, 0) +
      iff(ActionType == "New-TransportRule", 3, 1))  // Organization-wide rules are riskier
 | where ForwardingRisk >= 3
-| project 
+| project
     Timestamp,
     AccountDisplayName,
     RuleName,
@@ -298,12 +300,14 @@ CloudAppEvents
 | order by ForwardingRisk desc, Timestamp desc
 ```
 
-### Mailbox Permission Abuse
-**Description**: Identifies suspicious mailbox access permissions and delegation abuse.  
-**MITRE ATT&CK**: T1114.002 (Remote Email Collection)
+## Access to someone else’s mailbox
+
+Full access, or the right to send in another person’s name, given on a mailbox. The mailbox of an executive counts for more.
+
+Reads `CloudAppEvents`. ATT&CK T1098.002, T1114.002.
 
 ```kql
-// Mailbox access permission and delegation abuse
+// Access to someone else’s mailbox
 CloudAppEvents
 | where Timestamp > ago(24h)
 | where Application == "Microsoft Exchange Online"
@@ -320,14 +324,14 @@ CloudAppEvents
     | where AdditionalFields.MailboxOwnerUPN != AccountDisplayName  // Accessing someone else's mailbox
     | summarize SuspiciousAccess = count() by AccountDisplayName
 ) on $left.GrantedTo == $right.AccountDisplayName
-| extend PermissionRisk = 
+| extend PermissionRisk =
     (iff(PermissionType == "FullAccess", 4, 2) +
      iff(PermissionType has_any ("SendAs", "SendOnBehalfOf"), 2, 0) +
      iff(SuspiciousAccess > 0, 3, 0) +
      iff(TargetMailbox has_any ("ceo", "cfo", "admin", "exec"), 2, 0) +
      iff(GrantedTo has_any ("temp", "contractor", "external"), 1, 0))
 | where PermissionRisk >= 4
-| project 
+| project
     Timestamp,
     AccountDisplayName,
     TargetMailbox,
@@ -338,19 +342,17 @@ CloudAppEvents
 | order by PermissionRisk desc, Timestamp desc
 ```
 
----
+## Today against the last month
 
-## ☁️ Cloud App Security Anomalies
+Each person’s day compared with their last thirty: volume, new apps, new countries, addresses and work at night.
 
-### Unusual Application Access Patterns
-**Description**: Detects anomalous access patterns across Microsoft 365 applications.  
-**MITRE ATT&CK**: T1078.004 (Cloud Accounts)
+Reads `CloudAppEvents`. ATT&CK T1078.004.
 
 ```kql
-// Cross-application access anomaly detection
+// Today against the last month
 let UserBaseline = CloudAppEvents
 | where Timestamp > ago(30d)
-| summarize 
+| summarize
     AvgDailyActivities = count() / 30,
     CommonApps = make_set(Application),
     CommonIPs = dcount(IPAddress),
@@ -358,7 +360,7 @@ let UserBaseline = CloudAppEvents
     by AccountDisplayName;
 CloudAppEvents
 | where Timestamp > ago(24h)
-| summarize 
+| summarize
     TodayActivities = count(),
     TodayApps = make_set(Application),
     TodayIPs = dcount(IPAddress),
@@ -367,16 +369,16 @@ CloudAppEvents
     HighRiskActions = countif(ActionType has_any ("Delete", "Export", "Download", "Share"))
     by AccountDisplayName
 | join kind=inner UserBaseline on AccountDisplayName
-| extend 
+| extend
     VolumeAnomaly = iff(TodayActivities > (AvgDailyActivities * 5), 3, 0),
     AppAnomaly = array_length(set_difference(TodayApps, CommonApps)) * 2,
     LocationAnomaly = array_length(set_difference(TodayCountries, CommonCountries)) * 2,
     IPAnomaly = iff(TodayIPs > (CommonIPs * 3), 2, 0)
-| extend CloudAnomalyScore = 
-    VolumeAnomaly + AppAnomaly + LocationAnomaly + IPAnomaly + 
+| extend CloudAnomalyScore =
+    VolumeAnomaly + AppAnomaly + LocationAnomaly + IPAnomaly +
     (AfterHours / 5) + (HighRiskActions / 3)
 | where CloudAnomalyScore >= 5
-| project 
+| project
     AccountDisplayName,
     CloudAnomalyScore,
     TodayActivities,
@@ -389,12 +391,14 @@ CloudAppEvents
 | order by CloudAnomalyScore desc
 ```
 
-### Data Loss Prevention Bypass
-**Description**: Identifies attempts to bypass DLP policies and controls.  
-**MITRE ATT&CK**: T1562.001 (Disable or Modify Tools)
+## Around the DLP policy
+
+Archives, very long names, names such as copy or temp, and outside recipients, many times within two hours. These are the ways people try when a DLP policy stands in the way.
+
+Reads `CloudAppEvents`. ATT&CK T1562.001.
 
 ```kql
-// DLP policy bypass and evasion detection
+// Around the DLP policy
 CloudAppEvents
 | where Timestamp > ago(24h)
 | where Application in ("Microsoft SharePoint Online", "Microsoft OneDrive for Business", "Microsoft Exchange Online")
@@ -411,11 +415,11 @@ CloudAppEvents
     // Compression and encoding
     FileExtension in ("zip", "rar", "7z") and ActionType in ("FileShared", "FileDownloaded")
 )
-| extend ExternalRecipient = iff(AdditionalFields.TargetUserOrGroupName has "@" and 
+| extend ExternalRecipient = iff(AdditionalFields.TargetUserOrGroupName has "@" and
                                 not (AdditionalFields.TargetUserOrGroupName has "company.com"),  // Replace with your domain
                                 AdditionalFields.TargetUserOrGroupName, "")
 | where SuspiciousPattern or isnotempty(ExternalRecipient)
-| summarize 
+| summarize
     DLPBypassAttempts = count(),
     SuspiciousFiles = countif(SuspiciousPattern),
     ExternalShares = countif(isnotempty(ExternalRecipient)),
@@ -424,13 +428,13 @@ CloudAppEvents
     Apps = make_set(Application)
     by AccountDisplayName, bin(Timestamp, 2h)
 | where DLPBypassAttempts >= 10 or ExternalShares >= 3
-| extend DLPBypassRisk = 
+| extend DLPBypassRisk =
     (iff(SuspiciousFiles > 5, 3, 1) +
      iff(ExternalShares > 5, 3, 1) +
      iff(array_length(ExternalRecipients) > 3, 2, 0) +
      iff(FileTypes has_any ("zip", "rar", "7z"), 2, 0))
 | where DLPBypassRisk >= 3
-| project 
+| project
     TimeWindow = Timestamp,
     AccountDisplayName,
     DLPBypassRisk,
@@ -442,16 +446,14 @@ CloudAppEvents
 | order by DLPBypassRisk desc, DLPBypassAttempts desc
 ```
 
----
+## Power BI, Power Apps and Power Automate
 
-## 🏢 Power Platform Security
+Exported reports and connections to HTTP, SQL and other outside sources by one person within four hours, scored together.
 
-### Power Platform Data Exfiltration
-**Description**: Monitors Power Platform apps for suspicious data access and export activities.  
-**MITRE ATT&CK**: T1020 (Automated Exfiltration)
+Reads `CloudAppEvents`. ATT&CK T1020.
 
 ```kql
-// Power Platform data access and exfiltration monitoring
+// Power BI, Power Apps and Power Automate
 CloudAppEvents
 | where Timestamp > ago(24h)
 | where Application in ("Microsoft Power Apps", "Microsoft Power Automate", "Microsoft Power BI")
@@ -460,7 +462,7 @@ CloudAppEvents
 | extend DataSource = AdditionalFields.DataSourceName
 | where ExternalConnector has_any ("HTTP", "SQL", "SharePoint", "OneDrive", "Outlook") or
       DataSource has_any ("External", "API", "Database")
-| summarize 
+| summarize
     PowerPlatformActivities = count(),
     ReportExports = countif(ActionType == "ExportReport"),
     ExternalConnections = countif(ExternalConnector has_any ("HTTP", "SQL")),
@@ -469,13 +471,13 @@ CloudAppEvents
     Connectors = make_set(ExternalConnector)
     by AccountDisplayName, bin(Timestamp, 4h)
 | where PowerPlatformActivities >= 20 or ReportExports >= 5 or ExternalConnections >= 3
-| extend PowerPlatformRisk = 
+| extend PowerPlatformRisk =
     (iff(ReportExports > 10, 4, 2) +
      iff(ExternalConnections > 5, 3, 1) +
      iff(array_length(DataSources) > 5, 2, 0) +
      iff(Connectors has_any ("HTTP", "SQL", "API"), 2, 0))
 | where PowerPlatformRisk >= 4
-| project 
+| project
     TimeWindow = Timestamp,
     AccountDisplayName,
     PowerPlatformRisk,
@@ -488,26 +490,24 @@ CloudAppEvents
 | order by PowerPlatformRisk desc, ReportExports desc
 ```
 
----
+## One line for each person
 
-## 📊 Cloud Security Analytics Dashboard
+Downloads, shares, guests, rules and exports in one day, counted for each person across all the services. Ten bring the person into the list.
 
-### Cloud Security Risk Scorecard
-**Description**: Comprehensive risk assessment across all Microsoft 365 cloud applications.  
-**Use Case**: Executive dashboard and risk prioritization
+Reads `CloudAppEvents`.
 
 ```kql
-// Comprehensive cloud security risk scorecard
+// One line for each person
 let SharePointRisks = CloudAppEvents
 | where Timestamp > ago(24h) and Application in ("Microsoft SharePoint Online", "Microsoft OneDrive for Business")
 | where ActionType in ("FileDownloaded", "FileShared", "AnonymousLinkCreated")
 | summarize SharePointRiskEvents = count() by AccountDisplayName;
-let TeamsRisks = CloudAppEvents  
+let TeamsRisks = CloudAppEvents
 | where Timestamp > ago(24h) and Application == "Microsoft Teams"
 | where ActionType in ("FileUploaded", "GuestAdded", "ExternalUserAdded")
 | summarize TeamsRiskEvents = count() by AccountDisplayName;
 let ExchangeRisks = CloudAppEvents
-| where Timestamp > ago(24h) and Application == "Microsoft Exchange Online" 
+| where Timestamp > ago(24h) and Application == "Microsoft Exchange Online"
 | where ActionType in ("New-InboxRule", "Add-MailboxPermission", "MailItemsAccessed")
 | summarize ExchangeRiskEvents = count() by AccountDisplayName;
 let PowerPlatformRisks = CloudAppEvents
@@ -518,17 +518,17 @@ CloudAppEvents
 | where Timestamp > ago(24h)
 | summarize TotalCloudActivities = count() by AccountDisplayName
 | join kind=fullouter SharePointRisks on AccountDisplayName
-| join kind=fullouter TeamsRisks on AccountDisplayName 
+| join kind=fullouter TeamsRisks on AccountDisplayName
 | join kind=fullouter ExchangeRisks on AccountDisplayName
 | join kind=fullouter PowerPlatformRisks on AccountDisplayName
-| extend 
+| extend
     SharePointRisk = coalesce(SharePointRiskEvents, 0),
-    TeamsRisk = coalesce(TeamsRiskEvents, 0), 
+    TeamsRisk = coalesce(TeamsRiskEvents, 0),
     ExchangeRisk = coalesce(ExchangeRiskEvents, 0),
     PowerPlatformRisk = coalesce(PowerPlatformRiskEvents, 0)
 | extend OverallCloudRisk = SharePointRisk + TeamsRisk + ExchangeRisk + PowerPlatformRisk
 | where OverallCloudRisk >= 10
-| project 
+| project
     AccountDisplayName = coalesce(AccountDisplayName, AccountDisplayName1, AccountDisplayName2, AccountDisplayName3, AccountDisplayName4),
     OverallCloudRisk,
     TotalCloudActivities,
@@ -539,13 +539,14 @@ CloudAppEvents
 | order by OverallCloudRisk desc
 ```
 
----
+## Busy in SharePoint
 
-## 🔧 Cloud Security Optimization
+Anyone with more than ten downloads or shares within ten minutes, in the last hour. Short and quick, and a good first query.
 
-### Query Performance Guidelines
+Reads `CloudAppEvents`.
+
 ```kql
-// Performance-optimized cloud app query template
+// Busy in SharePoint
 CloudAppEvents
 | where Timestamp > ago(1h)  // Appropriate time window for detection rules
 | where Application == "Microsoft SharePoint Online"  // Filter early on indexed fields
@@ -553,34 +554,3 @@ CloudAppEvents
 | summarize count() by AccountDisplayName, bin(Timestamp, 10m)
 | where count_ > 10  // Threshold-based filtering
 ```
-
-### Integration Recommendations
-- **Microsoft Sentinel**: Export high-risk cloud activities for correlation
-- **Cloud App Security**: Supplement native MCAS detection capabilities
-- **DLP Integration**: Enhance data loss prevention with behavioral analytics
-- **SIEM Forwarding**: Send critical cloud security alerts to central platform
-
-### Detection Rule Templates
-```kql
-// Template for cloud application detection rules
-CloudAppEvents
-| where Timestamp > ago(1h)
-| [your cloud security detection logic]
-| extend 
-    AlertTitle = "Cloud Application Security Alert",
-    AlertSeverity = "High",
-    Category = "Data Exfiltration"
-| project 
-    Timestamp,
-    AlertTitle,
-    AlertSeverity,
-    Category,
-    AccountDisplayName,
-    Application,
-    ActionType,
-    Evidence = strcat("Suspicious ", ActionType, " activity in ", Application)
-```
-
----
-
-*These cloud application security queries provide comprehensive monitoring across the Microsoft 365 ecosystem. Regular tuning based on your organization's cloud usage patterns will optimize detection accuracy and reduce false positives.*

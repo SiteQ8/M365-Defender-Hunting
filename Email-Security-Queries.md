@@ -1,28 +1,22 @@
-# Email Security Advanced Hunting Queries
+# Mail
 
-## Overview
-Comprehensive collection of Microsoft 365 Defender advanced hunting queries for email threat detection. These queries help identify sophisticated email-based attacks including phishing, business email compromise, and malware distribution.
+Twelve queries on what arrives in the mailboxes and what leaves them. They read Defender for Office 365, and the one on forwarding rules also reads Defender for Cloud Apps and the sign-in log.
 
-**Author**: Ali AlEnezi
-**Last Updated**: September 2025  
-**MITRE ATT&CK Coverage**: T1566.001, T1566.002, T1566.003, T1114, T1020  
+Write your own domains in place of `company.com`. Without them the queries cannot tell your colleagues from strangers.
 
----
+## Someone writes as an executive
 
-## 🎯 Business Email Compromise (BEC) Detection
+A delivered message from outside with CEO, CFO or another title in the name of the sender, or an urgent payment in the subject. Each sign adds to a score, and three points bring it into the list.
 
-### Executive Impersonation Detection
-**Description**: Detects emails impersonating C-suite executives or senior management.  
-**MITRE ATT&CK**: T1566.002 (Spear Phishing Link), T1534 (Internal Spear Phishing)  
-**Use Case**: Identify BEC attempts targeting financial departments
+Reads `EmailEvents`, `EmailUrlInfo`. ATT&CK T1566.002, T1534.
 
 ```kql
-// Executive impersonation and BEC detection
+// Someone writes as an executive
 EmailEvents
 | where Timestamp > ago(24h)
 | where DeliveryAction == "Delivered"
 | where SenderDisplayName has_any (
-    "CEO", "CFO", "CTO", "President", "Director", 
+    "CEO", "CFO", "CTO", "President", "Director",
     "Vice President", "Managing Director", "General Manager"
 ) or Subject has_any (
     "Urgent Payment", "Wire Transfer", "Invoice Payment",
@@ -37,14 +31,14 @@ EmailEvents
     | where Timestamp > ago(24h)
     | summarize UrlCount = count(), SuspiciousUrls = countif(Url has_any ("bit.ly", "tinyurl", "t.co")) by NetworkMessageId
 ) on NetworkMessageId
-| extend SuspicionScore = 
+| extend SuspicionScore =
     (iff(SenderDisplayName has "CEO", 3, 0) +
      iff(SenderDisplayName has "CFO", 3, 0) +
      iff(Subject has "Urgent", 2, 0) +
      iff(Subject has "Payment", 2, 0) +
      iff(SuspiciousUrls > 0, 2, 0))
 | where SuspicionScore >= 3
-| project 
+| project
     Timestamp,
     RecipientEmailAddress,
     SenderFromAddress,
@@ -58,12 +52,14 @@ EmailEvents
 | order by SuspicionScore desc, Timestamp desc
 ```
 
-### Financial Services BEC Patterns
-**Description**: Detects BEC campaigns specifically targeting banking and financial services.  
-**MITRE ATT&CK**: T1566.001 (Spear Phishing Attachment)
+## Payment fraud against a bank
+
+Subjects such as SWIFT message, KYC update or CBK circular, over seven days, from an address that is not that of SWIFT or a central bank, with two signs or more.
+
+Reads `EmailEvents`. ATT&CK T1566.001.
 
 ```kql
-// Banking-focused BEC detection
+// Payment fraud against a bank
 EmailEvents
 | where Timestamp > ago(7d)
 | where Subject has_any (
@@ -84,7 +80,7 @@ EmailEvents
     iff(Subject has_any ("Confidential", "Restricted", "Internal"), "ConfidentialClaim", "")
 ) | mv-expand RiskIndicators
 | where isnotempty(RiskIndicators)
-| summarize 
+| summarize
     RiskFactors = make_set(RiskIndicators),
     RiskCount = dcount(RiskIndicators),
     FirstSeen = min(Timestamp),
@@ -95,16 +91,14 @@ EmailEvents
 | order by RiskCount desc, EmailCount desc
 ```
 
----
+## Dangerous attachments
 
-## 🦠 Malware and Attachment Analysis
+A delivered program, script or Office file with macros that shows two signs or more, such as the word invoice in its name.
 
-### Suspicious Attachment Detection
-**Description**: Identifies potentially malicious email attachments using multiple indicators.  
-**MITRE ATT&CK**: T1566.001 (Spear Phishing Attachment), T1027 (Obfuscated Files)
+Reads `EmailAttachmentInfo`, `EmailEvents`. ATT&CK T1566.001, T1027.
 
 ```kql
-// Advanced malicious attachment detection
+// Dangerous attachments
 EmailAttachmentInfo
 | where Timestamp > ago(24h)
 | where FileType in~ (
@@ -127,16 +121,16 @@ EmailAttachmentInfo
 )
 | mv-expand SuspiciousIndicators
 | where isnotempty(SuspiciousIndicators)
-| summarize 
+| summarize
     Indicators = make_set(SuspiciousIndicators),
     IndicatorCount = dcount(SuspiciousIndicators),
     AttachmentDetails = make_set(pack("FileName", FileName, "FileType", FileType, "SHA256", SHA256))
     by NetworkMessageId, SenderFromAddress, RecipientEmailAddress, Subject
 | where IndicatorCount >= 2
-| project 
+| project
     NetworkMessageId,
     SenderFromAddress,
-    RecipientEmailAddress, 
+    RecipientEmailAddress,
     Subject,
     IndicatorCount,
     Indicators,
@@ -144,24 +138,26 @@ EmailAttachmentInfo
 | order by IndicatorCount desc
 ```
 
-### Archive File Analysis
-**Description**: Detects suspicious compressed files that may contain malware.  
-**MITRE ATT&CK**: T1027.002 (Software Packing)
+## Archives
+
+A delivered zip, rar, 7z, tar or gz file, scored by its name, its sender and the subject.
+
+Reads `EmailAttachmentInfo`, `EmailEvents`. ATT&CK T1027.
 
 ```kql
-// Suspicious archive file detection
+// Archives
 EmailAttachmentInfo
 | where Timestamp > ago(24h)
 | where FileType in~ ("zip", "rar", "7z", "tar", "gz")
 | join kind=inner EmailEvents on NetworkMessageId
 | where DeliveryAction == "Delivered"
-| extend ArchiveRisk = 
+| extend ArchiveRisk =
     (iff(FileName has_any ("invoice", "document", "file", "attachment"), 2, 0) +
      iff(SenderFromAddress has_any ("gmail", "outlook", "yahoo", "hotmail"), 1, 0) +
      iff(Subject has_any ("urgent", "important", "payment", "statement"), 1, 0) +
      iff(strlen(FileName) < 10 or strlen(FileName) > 40, 1, 0))
 | where ArchiveRisk >= 3
-| project 
+| project
     Timestamp,
     NetworkMessageId,
     SenderFromAddress,
@@ -175,21 +171,19 @@ EmailAttachmentInfo
 | order by ArchiveRisk desc, Timestamp desc
 ```
 
----
+## Links that look wrong
 
-## 🔗 URL and Link Analysis
+A delivered message whose links use a free ending such as .tk, a shortener, an IP address, a very long name or a name that plays on Microsoft: two signs or more, or more than five links.
 
-### Malicious URL Detection
-**Description**: Identifies suspicious URLs in emails using reputation and pattern analysis.  
-**MITRE ATT&CK**: T1566.002 (Spear Phishing Link)
+Reads `EmailUrlInfo`, `EmailEvents`. ATT&CK T1566.002.
 
 ```kql
-// Advanced malicious URL detection
+// Links that look wrong
 EmailUrlInfo
 | where Timestamp > ago(24h)
 | join kind=inner (
     EmailEvents
-    | where Timestamp > ago(24h) 
+    | where Timestamp > ago(24h)
     | where DeliveryAction == "Delivered"
 ) on NetworkMessageId
 | extend URLRisk = pack_array(
@@ -202,14 +196,14 @@ EmailUrlInfo
 )
 | mv-expand URLRisk
 | where isnotempty(URLRisk)
-| summarize 
+| summarize
     RiskFactors = make_set(URLRisk),
     RiskScore = dcount(URLRisk),
     URLs = make_set(Url),
     UniqueUrls = dcount(Url)
     by NetworkMessageId, SenderFromAddress, RecipientEmailAddress, Subject
 | where RiskScore >= 2 or UniqueUrls > 5
-| project 
+| project
     NetworkMessageId,
     SenderFromAddress,
     RecipientEmailAddress,
@@ -221,18 +215,20 @@ EmailUrlInfo
 | order by RiskScore desc, UniqueUrls desc
 ```
 
-### Credential Harvesting Detection
-**Description**: Identifies emails attempting to harvest credentials through fake login pages.  
-**MITRE ATT&CK**: T1566.002 (Spear Phishing Link), T1552.001 (Credentials In Files)
+## Fake sign-in pages
+
+A message about signing in whose link borrows a name from Microsoft, Google or Apple, joins words such as login with a hyphen, or is a bare IP address.
+
+Reads `EmailUrlInfo`, `EmailEvents`. ATT&CK T1566.002.
 
 ```kql
-// Credential harvesting campaign detection
+// Fake sign-in pages
 EmailUrlInfo
 | where Timestamp > ago(24h)
 | join kind=inner EmailEvents on NetworkMessageId
 | where DeliveryAction == "Delivered"
 | where Url has_any (
-    "login", "signin", "auth", "verify", "confirm", "secure", 
+    "login", "signin", "auth", "verify", "confirm", "secure",
     "account", "update", "suspended", "expired"
 ) or Subject has_any (
     "verify", "confirm", "suspended", "expired", "security alert",
@@ -251,12 +247,12 @@ EmailUrlInfo
 )
 | mv-expand SpoofingIndicators
 | where isnotempty(SpoofingIndicators)
-| summarize 
+| summarize
     SpoofingMethods = make_set(SpoofingIndicators),
     SpoofingScore = dcount(SpoofingIndicators),
     SuspiciousUrls = make_set(Url)
     by NetworkMessageId, SenderFromAddress, RecipientEmailAddress, Subject
-| project 
+| project
     NetworkMessageId,
     SenderFromAddress,
     RecipientEmailAddress,
@@ -267,16 +263,16 @@ EmailUrlInfo
 | order by SpoofingScore desc
 ```
 
----
+## Phishing from one of your own accounts
 
-## 🏢 Internal Email Security
+A message from your own domain with outside links or a risky attachment and a subject that hurries the reader, which is what a stolen mailbox sends.
 
-### Internal Phishing Detection
-**Description**: Detects phishing emails sent from compromised internal accounts.  
-**MITRE ATT&CK**: T1534 (Internal Spear Phishing), T1078.004 (Cloud Accounts)
+Reads `EmailEvents`, `EmailUrlInfo`, `EmailAttachmentInfo`. ATT&CK T1534, T1078.004.
+
+**Change first.** A date cannot be searched like text, and this table has no `TimeGenerated`. For the evening hours write `hourofday(Timestamp + 3h) between (18 .. 22)`.
 
 ```kql
-// Internal account compromise and lateral phishing
+// Phishing from one of your own accounts
 EmailEvents
 | where Timestamp > ago(24h)
 | where SenderFromAddress has "@company.com" // Replace with your domain
@@ -286,7 +282,7 @@ EmailEvents
     | summarize ExternalUrls = countif(not (UrlDomain has_any ("company.com", "microsoft.com", "office.com"))) by NetworkMessageId
 ) on NetworkMessageId
 | join kind=leftouter (
-    EmailAttachmentInfo  
+    EmailAttachmentInfo
     | where Timestamp > ago(24h)
     | where FileType in~ ("exe", "zip", "docm", "xlsm")
     | summarize SuspiciousAttachments = count() by NetworkMessageId
@@ -296,13 +292,13 @@ EmailEvents
     "urgent", "important", "confidential", "review", "approve",
     "document", "file", "link", "update", "security"
 )
-| extend InternalPhishingScore = 
+| extend InternalPhishingScore =
     (iff(ExternalUrls > 2, 2, 0) +
      iff(SuspiciousAttachments > 0, 3, 0) +
      iff(Subject has_any ("urgent", "important"), 1, 0) +
      iff(TimeGenerated has_any ("18:", "19:", "20:", "21:", "22:"), 1, 0)) // After hours
 | where InternalPhishingScore >= 3
-| project 
+| project
     Timestamp,
     SenderFromAddress,
     RecipientEmailAddress,
@@ -314,12 +310,16 @@ EmailEvents
 | order by InternalPhishingScore desc, Timestamp desc
 ```
 
-### Email Forwarding Rule Abuse
-**Description**: Detects creation of suspicious email forwarding rules that may indicate compromise.  
-**MITRE ATT&CK**: T1114.003 (Email Forwarding Rule)
+## A new forwarding rule
+
+An inbox rule that sends mail to Gmail, Outlook, Yahoo or Hotmail, or has a very short or odd name, next to the number of addresses its owner signed in from that day.
+
+Reads `CloudAppEvents`, `SigninLogs`. ATT&CK T1114.003.
+
+**Change first.** `ActorDisplayName` is not a column. Join on the ID of the account, with `by UserId` inside and `on $left.AccountObjectId == $right.UserId`, and show `AccountDisplayName`. The country is `LocationDetails.countryOrRegion`. The parameters of a rule come in no fixed order, so look for `ForwardTo` and `RedirectTo` by name if the columns look wrong.
 
 ```kql
-// Suspicious email forwarding rule detection
+// A new forwarding rule
 CloudAppEvents
 | where Timestamp > ago(24h)
 | where Application == "Microsoft Exchange Online"
@@ -335,14 +335,14 @@ CloudAppEvents
     | where TimeGenerated > ago(24h)
     | where ResultType == 0
     | where ClientAppUsed != "Exchange ActiveSync"
-    | summarize 
+    | summarize
         RecentLogins = count(),
         UniqueIPs = dcount(IPAddress),
         Countries = make_set(LocationDetails.country)
         by UserPrincipalName
     | where UniqueIPs > 3
 ) on $left.ActorDisplayName == $right.UserPrincipalName
-| project 
+| project
     Timestamp,
     ActorDisplayName,
     RuleName,
@@ -353,19 +353,19 @@ CloudAppEvents
 | order by Timestamp desc
 ```
 
----
+## Mail bombing
 
-## 📊 Email Volume and Pattern Analysis
+A mailbox that received more than a hundred messages in one hour, or more than fifty with the same sender and subject. Such a flood often hides a single real message, for example a notice from a bank.
 
-### Email Bomb Attack Detection
-**Description**: Identifies email bombing or volume-based attacks against specific recipients.  
-**MITRE ATT&CK**: T1498.003 (Application or System Exploitation)
+Reads `EmailEvents`. ATT&CK T1667.
+
+**Worth changing.** A message is never `Quarantined` in `DeliveryAction`. Count those with `DeliveryLocation == "Quarantine"`.
 
 ```kql
-// Email bombing and volume attack detection
+// Mail bombing
 EmailEvents
 | where Timestamp > ago(1h)
-| summarize 
+| summarize
     EmailCount = count(),
     UniqueSenders = dcount(SenderFromAddress),
     UniqueSubjects = dcount(Subject),
@@ -375,17 +375,17 @@ EmailEvents
 | where EmailCount > 50 // Threshold for suspicious volume
 | extend VolumePattern = case(
     UniqueSenders == 1 and UniqueSubjects == 1, "SingleSenderRepeated",
-    UniqueSenders > EmailCount * 0.8, "MultiSenderDistributed", 
+    UniqueSenders > EmailCount * 0.8, "MultiSenderDistributed",
     UniqueSubjects < EmailCount * 0.1, "LimitedSubjects",
     "MixedPattern"
 )
-| extend SuspicionScore = 
+| extend SuspicionScore =
     (iff(EmailCount > 100, 3, 1) +
      iff(VolumePattern == "SingleSenderRepeated", 2, 0) +
      iff(DeliveredCount > EmailCount * 0.8, 1, 0) +
      iff(BlockedCount > EmailCount * 0.5, 2, 0))
 | where SuspicionScore >= 3
-| project 
+| project
     RecipientEmailAddress,
     EmailCount,
     UniqueSenders,
@@ -397,12 +397,14 @@ EmailEvents
 | order by SuspicionScore desc, EmailCount desc
 ```
 
-### Newsletter and Bulk Email Abuse
-**Description**: Detects abuse of legitimate bulk email services for malicious campaigns.  
-**MITRE ATT&CK**: T1566.002 (Spear Phishing Link)
+## Bulk mail services
+
+Mail sent by way of Mailchimp, SendGrid, Amazon SES and others with a subject such as verify or payment, to more than ten people in an hour or with a link on a free ending.
+
+Reads `EmailEvents`, `EmailUrlInfo`. ATT&CK T1566.002.
 
 ```kql
-// Bulk email service abuse detection
+// Bulk mail services
 EmailEvents
 | where Timestamp > ago(24h)
 | where SenderFromAddress has_any (
@@ -415,36 +417,34 @@ EmailEvents
     | where not (UrlDomain has_any ("unsubscribe", "mailchimp", "constantcontact"))
 ) on NetworkMessageId
 | where Subject has_any (
-    "urgent", "verify", "confirm", "suspended", "expired", 
+    "urgent", "verify", "confirm", "suspended", "expired",
     "security", "payment", "invoice", "winner"
 )
-| summarize 
+| summarize
     Recipients = dcount(RecipientEmailAddress),
     ExternalUrls = dcount(UrlDomain),
     UniqueSubjects = dcount(Subject),
     SuspiciousUrls = countif(UrlDomain has_any (".tk", ".ml", ".ga", ".cf", "bit.ly"))
     by SenderFromAddress, bin(Timestamp, 1h)
 | where Recipients > 10 or SuspiciousUrls > 0
-| project 
+| project
     TimeWindow = Timestamp,
     SenderFromAddress,
     Recipients,
-    ExternalUrls, 
+    ExternalUrls,
     UniqueSubjects,
     SuspiciousUrls
 | order by Recipients desc, SuspiciousUrls desc
 ```
 
----
+## One campaign, several people
 
-## 🎯 Advanced Persistent Threat (APT) Email Indicators
+The same attachment from the same sender with the same subject, over seven days, to three people or more, or with two signs or more.
 
-### Spear Phishing Campaign Detection
-**Description**: Identifies coordinated spear phishing campaigns using advanced techniques.  
-**MITRE ATT&CK**: T1566.001 (Spear Phishing Attachment), T1585.002 (Email Accounts)
+Reads `EmailEvents`, `EmailAttachmentInfo`. ATT&CK T1566.001.
 
 ```kql
-// Advanced spear phishing campaign detection
+// One campaign, several people
 EmailEvents
 | where Timestamp > ago(7d)
 | where DeliveryAction == "Delivered"
@@ -460,9 +460,9 @@ EmailEvents
     iff(tolower(FileName) has_any ("urgent", "confidential", "important"), "UrgentLanguage", ""),
     iff(SenderFromAddress has_any ("noreply", "no-reply", "donotreply"), "NoReplySpoof", "")
 )
-| mv-expand CampaignIndicators  
+| mv-expand CampaignIndicators
 | where isnotempty(CampaignIndicators)
-| summarize 
+| summarize
     TacticsUsed = make_set(CampaignIndicators),
     TacticCount = dcount(CampaignIndicators),
     Recipients = dcount(RecipientEmailAddress),
@@ -471,7 +471,7 @@ EmailEvents
     by SenderFromAddress, SHA256, Subject
 | where TacticCount >= 2 or Recipients >= 3
 | extend CampaignScore = (TacticCount * 2) + Recipients
-| project 
+| project
     SenderFromAddress,
     Subject,
     Recipients,
@@ -483,19 +483,19 @@ EmailEvents
 | order by CampaignScore desc
 ```
 
----
+## What your mail policy stops
 
-## 🔧 Email Security Optimization
+For each of the last seven days, the share of messages delivered, blocked and quarantined, and the number of spam, phishing and malware found.
 
-### Email Security Policy Effectiveness
-**Description**: Analyzes effectiveness of email security policies and filters.  
-**Use Case**: Optimize security configurations based on threat patterns
+Reads `EmailEvents`.
+
+**Worth changing.** `QuarantinedEmails` stays at zero. Count `DeliveryLocation == "Quarantine"` instead.
 
 ```kql
-// Email security policy effectiveness analysis
+// What your mail policy stops
 EmailEvents
 | where Timestamp > ago(7d)
-| summarize 
+| summarize
     TotalEmails = count(),
     DeliveredEmails = countif(DeliveryAction == "Delivered"),
     BlockedEmails = countif(DeliveryAction == "Blocked"),
@@ -504,12 +504,12 @@ EmailEvents
     PhishingEmails = countif(ThreatTypes has "Phish"),
     MalwareEmails = countif(ThreatTypes has "Malware")
     by bin(Timestamp, 1d), DeliveryLocation
-| extend 
+| extend
     BlockRate = round((BlockedEmails * 100.0) / TotalEmails, 2),
     QuarantineRate = round((QuarantinedEmails * 100.0) / TotalEmails, 2),
     DeliveryRate = round((DeliveredEmails * 100.0) / TotalEmails, 2),
     ThreatDetectionRate = round(((SpamEmails + PhishingEmails + MalwareEmails) * 100.0) / TotalEmails, 2)
-| project 
+| project
     Date = format_datetime(Timestamp, 'yyyy-MM-dd'),
     DeliveryLocation,
     TotalEmails,
@@ -522,39 +522,3 @@ EmailEvents
     MalwareEmails
 | order by Date desc, DeliveryLocation
 ```
-
----
-
-## 📋 Query Deployment Guidelines
-
-### Performance Optimization
-- **Time Range**: Most queries use 24h for real-time monitoring
-- **Result Limiting**: Add `| take 1000` for queries that might return large result sets  
-- **Indexing**: Filter on Timestamp first, then other indexed fields
-- **Joins**: Use appropriate join types and limit join scope when possible
-
-### Customization Requirements
-1. **Domain Names**: Replace "company.com" with your organization's domain
-2. **Thresholds**: Adjust numerical thresholds based on your email volume
-3. **Exclusions**: Add legitimate senders and services to exclusion lists
-4. **Time Zones**: Modify after-hours detection based on your timezone
-
-### Detection Rule Creation
-```kql
-// Template for converting to detection rule
-EmailEvents
-| where Timestamp > ago(1h)  // Adjust frequency as needed
-| [your query logic here]
-| project 
-    Timestamp,
-    AlertTitle = "Email Security Alert",
-    AlertSeverity = "Medium", 
-    RecipientEmailAddress,
-    SenderFromAddress,
-    Subject,
-    ThreatIndicators = "Suspicious Email Pattern"
-```
-
----
-
-*These queries provide comprehensive email security monitoring capabilities. Regular tuning and customization for your environment will improve detection accuracy and reduce false positives.*

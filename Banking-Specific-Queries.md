@@ -1,23 +1,19 @@
-# Banking-Specific Advanced Hunting Queries
+# Banking machines
 
-## Overview
-Advanced hunting queries specifically designed for banking and financial services environments. These queries focus on detecting threats commonly targeting financial institutions including ATM malware, payment fraud, and core banking system attacks.
+Eight queries for ATMs, payment terminals, teller machines and SWIFT servers. All of them read Defender for Endpoint.
 
-**Author**: Ali AlEnezi
-**Last Updated**: September 2025  
-**MITRE ATT&CK Coverage**: Multiple tactics and techniques  
+A machine is known here by its name. Put your own naming pattern in place of `ATM`, `POS`, `TELLER` and `SWIFT` before anything else, and your own programs in place of the invented ones such as `AuthorizedPOS.exe`.
 
----
+## ATM malware
 
-## 🏧 ATM Security Monitoring
+A program on an ATM whose command line names XFS, the cash dispenser or the software of an ATM maker.
 
-### ATM Malware Detection
-**Description**: Detects processes commonly associated with ATM malware including jackpotting and cash-out attacks.  
-**MITRE ATT&CK**: T1055 (Process Injection), T1027 (Obfuscated Files)
+Reads `DeviceProcessEvents`. ATT&CK T1657.
+
+**Change first.** `ParentProcessName` is not a column of this table. Write `InitiatingProcessFileName`.
 
 ```kql
-// ATM-specific malware detection
-// Monitors for suspicious processes targeting ATM software and hardware interfaces
+// ATM malware
 DeviceProcessEvents
 | where Timestamp > ago(24h)
 | where DeviceName has_any ("ATM", "NCR", "DIEBOLD", "WINCOR")
@@ -36,9 +32,9 @@ DeviceProcessEvents
     "regsvr32.exe *xfs*"
 )
 | where not (ProcessCommandLine has_any ("legitATMService.exe", "authorizedATMUpdate.exe"))
-| project 
+| project
     Timestamp,
-    DeviceName, 
+    DeviceName,
     AccountName,
     ProcessCommandLine,
     InitiatingProcessCommandLine,
@@ -48,25 +44,29 @@ DeviceProcessEvents
 | order by Timestamp desc
 ```
 
-### Suspicious ATM Network Communication
-**Description**: Identifies unusual network communications from ATM systems that may indicate C2 communications.  
-**MITRE ATT&CK**: T1041 (Exfiltration Over C2 Channel)
+## ATM network traffic
+
+An ATM that connects to public addresses on ports other than 80, 443 and 53, more than ten times or to more than five of them.
+
+Reads `DeviceNetworkEvents`. ATT&CK T1041.
+
+**Change first.** The table holds no traffic size. Take out the two lines with `BytesSent` and `BytesReceived`, and `or DataSent > 10000000` further down.
 
 ```kql
-// ATM unusual network activity detection  
+// ATM network traffic
 DeviceNetworkEvents
 | where Timestamp > ago(24h)
 | where DeviceName has_any ("ATM", "NCR", "DIEBOLD", "WINCOR")
 | where RemoteIPType == "Public"
 | where not (RemoteIP has_any (
     "10.",      // Internal networks
-    "172.",     // Internal networks  
+    "172.",     // Internal networks
     "192.168.", // Internal networks
     "banknetwork.local",
     "atmnetwork.internal"
 ))
 | where RemotePort !in (80, 443, 53) // Exclude standard web/DNS traffic
-| summarize 
+| summarize
     ConnectionCount = count(),
     UniqueRemoteIPs = dcount(RemoteIP),
     DataSent = sum(BytesSent),
@@ -78,17 +78,15 @@ DeviceNetworkEvents
 | order by ConnectionCount desc
 ```
 
----
+## Card data files
 
-## 💳 Payment Processing Security
+A file created, changed or deleted whose name or folder points to card data: track1, cvv, pan, pinblock, `\POS\`, `\CardData\`.
 
-### Card Data Scraping Detection
-**Description**: Monitors for processes attempting to access or manipulate payment card data.  
-**MITRE ATT&CK**: T1005 (Data from Local System), T1056 (Input Capture)
+Reads `DeviceFileEvents`. ATT&CK T1005.
 
 ```kql
-// Payment card data access monitoring
-DeviceFileEvents  
+// Card data files
+DeviceFileEvents
 | where Timestamp > ago(24h)
 | where FileName has_any (
     "track1", "track2", "track3",     // Magnetic stripe data
@@ -99,7 +97,7 @@ DeviceFileEvents
 ) or FolderPath has_any (
     "\\POS\\",           // Point of Sale
     "\\Payment\\",       // Payment processing
-    "\\CardData\\",      // Card data storage  
+    "\\CardData\\",      // Card data storage
     "\\Transaction\\",   // Transaction logs
     "\\Terminal\\",      // Terminal data
     "\\Acquirer\\"       // Payment acquirer data
@@ -107,10 +105,10 @@ DeviceFileEvents
 | where ActionType in ("FileCreated", "FileModified", "FileDeleted")
 | where not (InitiatingProcessFileName has_any (
     "AuthorizedPOS.exe",
-    "BankTerminal.exe", 
+    "BankTerminal.exe",
     "SecurePayment.exe"
 ))
-| project 
+| project
     Timestamp,
     DeviceName,
     ActionType,
@@ -122,14 +120,18 @@ DeviceFileEvents
 | order by Timestamp desc
 ```
 
-### Suspicious Payment Terminal Activity
-**Description**: Detects abnormal payment terminal operations that may indicate compromise.  
-**MITRE ATT&CK**: T1074 (Data Staged), T1560 (Archive Collected Data)
+## Payment terminals
+
+A terminal that changes its Wi-Fi or registry, sets up a task, runs encoded PowerShell, downloads or packs files, and has more than twenty connections to public addresses on unusual ports.
+
+Reads `DeviceProcessEvents`, `DeviceNetworkEvents`. ATT&CK T1074, T1560.
+
+**Change first.** `and not ProcessCommandLine has_any (…)` needs brackets: `and not (ProcessCommandLine has_any (…))`. Write `InitiatingProcessFileName` for `ParentProcessName`.
 
 ```kql
-// Payment terminal compromise detection
+// Payment terminals
 DeviceProcessEvents
-| where Timestamp > ago(24h) 
+| where Timestamp > ago(24h)
 | where DeviceName has_any ("POS", "TERMINAL", "PAYMENT", "ACQUIRER")
 | where ProcessCommandLine has_any (
     "netsh wlan",              // WiFi profile manipulation
@@ -148,42 +150,42 @@ DeviceProcessEvents
 | join kind=inner (
     DeviceNetworkEvents
     | where Timestamp > ago(24h)
-    | where RemoteIPType == "Public" 
+    | where RemoteIPType == "Public"
     | where RemotePort !in (80, 443, 53)
     | summarize NetworkConnections = count() by DeviceName
     | where NetworkConnections > 20
 ) on DeviceName
-| project 
+| project
     Timestamp,
     DeviceName,
-    AccountName, 
+    AccountName,
     ProcessCommandLine,
     ParentProcessName,
     NetworkConnections
 | order by Timestamp desc
 ```
 
----
+## Core banking files and registry
 
-## 🏦 Core Banking System Protection
+A change in the folders or registry keys of T24, Flexcube, Finacle, Avaloq and other core banking software, by a program that is not on your list.
 
-### Banking Application Tampering
-**Description**: Monitors for unauthorized modifications to core banking applications and configurations.  
-**MITRE ATT&CK**: T1546 (Event Triggered Execution), T1112 (Modify Registry)
+Reads `DeviceFileEvents`, `DeviceRegistryEvents`. ATT&CK T1565.001, T1112.
+
+**Change first.** KQL names a column before its value. Write `TargetResource = iif(…)` and `Location = iif(…)`, without `as`.
 
 ```kql
-// Core banking system integrity monitoring
+// Core banking files and registry
 union DeviceFileEvents, DeviceRegistryEvents
 | where Timestamp > ago(24h)
 | where (
     // Banking application files
     (FolderPath has_any (
         "\\CoreBanking\\",
-        "\\CBS\\", 
+        "\\CBS\\",
         "\\BankingCore\\",
         "\\FinancialSoft\\",
         "\\T24\\",           // Temenos T24
-        "\\Flexcube\\",      // Oracle Flexcube  
+        "\\Flexcube\\",      // Oracle Flexcube
         "\\Finacle\\",       // Infosys Finacle
         "\\SAP Banking\\",   // SAP Banking Platform
         "\\Avaloq\\",        // Avaloq Core Banking
@@ -193,7 +195,7 @@ union DeviceFileEvents, DeviceRegistryEvents
     // Banking registry modifications
     (RegistryKey has_any (
         "SOFTWARE\\CoreBanking",
-        "SOFTWARE\\CBS", 
+        "SOFTWARE\\CBS",
         "SOFTWARE\\T24",
         "SOFTWARE\\Flexcube",
         "SOFTWARE\\Finacle",
@@ -202,11 +204,11 @@ union DeviceFileEvents, DeviceRegistryEvents
 )
 | where not (InitiatingProcessFileName has_any (
     "BankingUpdate.exe",
-    "CBSPatch.exe", 
+    "CBSPatch.exe",
     "AuthorizedMaintenance.exe",
     "BankApproved.exe"
 ))
-| project 
+| project
     Timestamp,
     DeviceName,
     ActionType,
@@ -218,18 +220,22 @@ union DeviceFileEvents, DeviceRegistryEvents
 | order by Timestamp desc
 ```
 
-### SWIFT Message Monitoring  
-**Description**: Monitors SWIFT (Society for Worldwide Interbank Financial Telecommunication) message handling for suspicious activity.  
-**MITRE ATT&CK**: T1020 (Automated Exfiltration), T1041 (Exfiltration Over C2 Channel)
+## SWIFT servers
+
+A command on a SWIFT or Alliance server that names a message type such as MT103, or runs from the SWIFT folders, with the number of connections on ports 7541 to 7543.
+
+Reads `DeviceProcessEvents`, `DeviceNetworkEvents`. ATT&CK T1020, T1041.
+
+**Change first.** `ParentProcessName` is not a column of this table. Write `InitiatingProcessFileName`.
 
 ```kql
-// SWIFT infrastructure monitoring
+// SWIFT servers
 DeviceProcessEvents
 | where Timestamp > ago(24h)
 | where DeviceName has_any ("SWIFT", "SWIFTNet", "ALLIANCE", "SAA")
 | where ProcessCommandLine has_any (
     "MT103",        // Single customer credit transfer
-    "MT202",        // General financial institution transfer  
+    "MT202",        // General financial institution transfer
     "MT950",        // Statement message
     "MT940",        // Customer statement message
     "MT999",        // Free format message
@@ -240,7 +246,7 @@ DeviceProcessEvents
     "HSM"           // Hardware Security Module
 ) or FolderPath has_any (
     "\\SWIFT\\",
-    "\\Alliance\\", 
+    "\\Alliance\\",
     "\\SWIFTNet\\",
     "\\MessageStore\\",
     "\\MQHA\\",
@@ -253,30 +259,28 @@ DeviceProcessEvents
 ))
 | join kind=leftouter (
     DeviceNetworkEvents
-    | where Timestamp > ago(24h) 
+    | where Timestamp > ago(24h)
     | where RemotePort in (7541, 7542, 7543) // SWIFT network ports
     | summarize SWIFTConnections = count() by DeviceName
 ) on DeviceName
-| project 
+| project
     Timestamp,
     DeviceName,
     AccountName,
-    ProcessCommandLine, 
+    ProcessCommandLine,
     ParentProcessName,
     SWIFTConnections
 | order by Timestamp desc
 ```
 
----
+## Busy teller machines
 
-## 🚨 Fraud Detection Queries
+A teller or branch machine with more than a hundred matching events, more than twenty accounts, or all of it within half an hour. It sees sign-ins and programs, not transactions: those are in the core banking log, which Defender does not read.
 
-### Unusual Transaction Patterns
-**Description**: Identifies suspicious patterns in banking transaction logs that may indicate fraud.  
-**MITRE ATT&CK**: T1552 (Unsecured Credentials), T1078 (Valid Accounts)
+Reads `DeviceLogonEvents`, `DeviceProcessEvents`. ATT&CK T1078.
 
 ```kql
-// Transaction fraud pattern detection
+// Busy teller machines
 DeviceLogonEvents
 | where Timestamp > ago(24h)
 | where LogonType == "Interactive"
@@ -286,14 +290,14 @@ DeviceLogonEvents
     | where Timestamp > ago(24h)
     | where ProcessCommandLine has_any (
         "TRANSACTION",
-        "TRANSFER", 
+        "TRANSFER",
         "WITHDRAW",
         "DEPOSIT",
         "BALANCE",
         "ACCOUNT"
     )
 ) on DeviceName
-| summarize 
+| summarize
     TransactionCount = count(),
     UniqueAccounts = dcount(AccountName),
     TimeSpan = datetime_diff('minute', max(Timestamp), min(Timestamp)),
@@ -304,16 +308,20 @@ DeviceLogonEvents
 | order by TransactionCount desc
 ```
 
-### After-Hours Banking Activity
-**Description**: Monitors for suspicious banking system access outside normal business hours.  
-**MITRE ATT&CK**: T1078 (Valid Accounts), T1021 (Remote Services)
+## After hours
+
+A sign-in to a banking machine, at its keyboard or from afar, before 6, after 20 or at the weekend.
+
+Reads `DeviceLogonEvents`, `DeviceProcessEvents`. ATT&CK T1078, T1021.
+
+**Change first.** `!has_any` does not exist: write `not (AccountName has_any (…))`. `dayofweek` gives a span of days counted from Sunday, so Friday and Saturday are `in (5d, 6d)`. The hours are UTC: for Kuwait write `Timestamp + 3h` in both places.
 
 ```kql
-// After-hours banking system access
-DeviceLogonEvents  
+// After hours
+DeviceLogonEvents
 | where Timestamp > ago(7d)
 | extend Hour = datetime_part("hour", Timestamp)
-| extend DayOfWeek = dayofweek(Timestamp) 
+| extend DayOfWeek = dayofweek(Timestamp)
 | where DeviceName has_any ("BANK", "CORE", "CBS", "TELLER", "BRANCH")
 | where (Hour < 6 or Hour > 20) or DayOfWeek in (0, 6) // Before 6 AM, after 8 PM, or weekends
 | where LogonType in ("Interactive", "RemoteInteractive")
@@ -323,8 +331,8 @@ DeviceLogonEvents
     | where Timestamp > ago(7d)
     | where ProcessCommandLine has_any ("BANKING", "TRANSACTION", "TRANSFER")
     | summarize ProcessCount = count() by DeviceName, AccountName
-) on DeviceName, AccountName  
-| project 
+) on DeviceName, AccountName
+| project
     Timestamp,
     DeviceName,
     AccountName,
@@ -335,43 +343,3 @@ DeviceLogonEvents
     ProcessCount
 | order by Timestamp desc
 ```
-
----
-
-## 📊 Query Usage Guidelines
-
-### Performance Optimization
-- **Time Range**: Always specify appropriate time ranges (typically 1-24 hours for real-time monitoring)
-- **Device Filtering**: Use device name patterns specific to your banking environment
-- **Exclusions**: Maintain whitelist of authorized banking applications and processes
-
-### Customization for Your Environment
-1. **Device Naming**: Update device name patterns to match your organization's naming convention
-2. **Application Names**: Modify process and file name filters for your specific banking software
-3. **Network Ranges**: Update IP ranges and ports for your banking network infrastructure
-4. **Time Zones**: Adjust time-based queries for your local business hours
-
-### Deployment Recommendations
-- **Test Environment**: Always validate queries in non-production environment first
-- **Gradual Rollout**: Start with detection rules in "audit mode" before enabling blocking
-- **Tuning Period**: Allow 2-4 weeks for initial tuning to reduce false positives
-- **Regular Updates**: Review and update queries monthly based on new threat intelligence
-
----
-
-## 🛡️ Security Considerations
-
-### Compliance Requirements
-- **PCI DSS**: Queries support card data environment monitoring requirements
-- **SOX**: Assists with financial controls monitoring and audit trails  
-- **Basel III**: Supports operational risk management requirements
-- **Local Regulations**: Adaptable for regional banking compliance (CBK, SAMA, etc.)
-
-### Data Privacy
-- **Anonymization**: Consider anonymizing account numbers and personal identifiers in logs
-- **Retention**: Align query result retention with data protection policies  
-- **Access Control**: Implement proper RBAC for accessing hunting results
-
----
-
-*These queries are based on real-world banking cybersecurity experience and threat intelligence. Always test and customize for your specific environment.*

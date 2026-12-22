@@ -1,3 +1,6 @@
+// Civil ID numbers in the clear
+// Twelve digits that begin with 1, 2 or 3, in a command line, a device event or the subject of a message.
+// The digits are not checked further, so other long numbers appear too. The answer shows each number in full: treat it as personal data.
 let kw_civil_id_regex = @"\b[123]\d{11}\b";
 union isfuzzy=true
 (
