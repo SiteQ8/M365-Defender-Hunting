@@ -1,172 +1,140 @@
 # Threats to the region
 
-Eleven queries on groups, malware and lures that are aimed at the Arabian Gulf and its neighbours, and three lists of recipients to add to a mail query.
+Eleven queries on groups, malware and lures that are aimed at the Arabian Gulf and its neighbours, and three lists of recipients to add to a mail query. They need Defender for Endpoint Plan 2, and those on mail Defender for Office 365 Plan 2.
 
-The addresses in this file have no date and no source. Check them against a current list before you act on a match.
+The addresses and domains of the groups have their source and its date beside them. They are old and change hands, so a match is a reason to look and not yet a finding.
 
 ## MuddyWater
 
-Hidden or encoded PowerShell, scripts with ordinary names under AppData, the names of the group’s tools, and four address ranges.
+Hidden or encoded PowerShell, scripts with ordinary names under AppData, the names of the group’s tools, or a connection to an address from the CISA advisory on the group.
 
-Reads `DeviceProcessEvents`, `DeviceFileEvents`, `DeviceNetworkEvents`. ATT&CK T1566.001, T1059.001.
+Reads `DeviceProcessEvents`, `DeviceFileEvents`, `DeviceRegistryEvents`, `DeviceNetworkEvents`. ATT&CK T1059.001, T1036.005, T1547.001.
 
-**Worth changing.** A range such as `185.161.208.0/24` never equals an address, so that part is silent. Write `ipv4_is_in_any_range(RemoteIP, dynamic([…]))`.
+**Keep in mind.** The addresses, and the folder `OutlookMicrosift` with its spelling mistake, come from the advisory [AA22-055A](https://www.cisa.gov/news-events/cybersecurity-advisories/aa22-055a) of 24 February 2022. The names of the tools are those of [MITRE ATT&CK](https://attack.mitre.org/groups/G0069/).
 
 ```kql
 // MuddyWater
-union DeviceProcessEvents, DeviceFileEvents, DeviceNetworkEvents
+let KnownAddresses = dynamic([     // CISA AA22-055A, 24 February 2022
+    "5.199.133.149", "45.142.213.17", "45.142.212.61", "45.153.231.104", "46.166.129.159",
+    "80.85.158.49", "87.236.212.22", "88.119.170.124", "88.119.171.213", "89.163.252.232",
+    "95.181.161.49", "95.181.161.50", "164.132.237.65", "185.25.51.108", "185.45.192.228",
+    "185.117.75.34", "185.118.164.21", "185.141.27.143", "185.141.27.248", "185.183.96.7",
+    "185.183.96.44", "192.210.191.188", "192.210.226.128"
+]);
+union DeviceProcessEvents, DeviceFileEvents, DeviceRegistryEvents, DeviceNetworkEvents
 | where Timestamp > ago(24h)
-| where (
-    // PowerShell execution patterns
-    (ProcessCommandLine has_any (
-        "-w hidden -noni -nop -c",
-        "System.Net.WebClient",
-        "DownloadString",
-        "IEX(",
-        "Invoke-Expression",
-        "FromBase64String",
-        "-enc",
-        "POWERSTATS",
-        "SHARPSTATS"
-    ))
-    or
-    // File creation patterns
-    (FileName has_any (
-        "temp.ps1",
-        "update.vbs",
-        "system.bat",
-        "adobe.exe",
-        "word.exe" // Masquerading filenames
-    ) and FolderPath has "\\AppData\\")
-    or
-    // Network communication to known infrastructure
-    (RemoteIP in (
-        "185.161.208.0/24",    // reported for MuddyWater, check the date
-        "185.161.209.0/24",
-        "5.34.180.0/24",
-        "185.161.211.0/24"
-    ))
-)
-| where not (ProcessCommandLine has_any (
-    "Microsoft Office",
-    "Adobe Reader",
-    "Windows Update"
-))
+| extend Found = case(
+    ActionType == "ProcessCreated" and FileName in~ ("powershell.exe", "pwsh.exe")
+        and ProcessCommandLine matches regex @"(?i)\s[-/]e(c|n|nc|ncodedcommand)?\s", "EncodedPowerShell",
+    ActionType == "ProcessCreated" and FileName in~ ("powershell.exe", "pwsh.exe")
+        and ProcessCommandLine matches regex @"(?i)\s[-/]w(indowstyle)?\s+hidden", "HiddenPowerShell",
+    ActionType == "ProcessCreated"
+        and ProcessCommandLine has_any ("POWERSTATS", "SHARPSTATS", "PowGoop"), "NameOfATool",
+    ActionType == "FileCreated" and FolderPath has @"\AppData\"
+        and FileName in~ ("temp.ps1", "update.vbs", "system.bat", "adobe.exe", "word.exe"), "OrdinaryName",
+    FolderPath has "OutlookMicrosift" or RegistryValueName has "OutlookMicrosift", "SmallSieve",
+    RemoteIP in (KnownAddresses), "KnownAddress",
+    "")
+| where isnotempty(Found)
 | project
     Timestamp,
     DeviceName,
-    AccountName,
-    ProcessCommandLine,
+    Found,
+    ActionType,
+    Account = coalesce(AccountName, InitiatingProcessAccountName),
     FileName,
+    FolderPath,
+    ProcessCommandLine,
     RemoteIP,
-    ActionType
+    InitiatingProcessFileName,
+    InitiatingProcessCommandLine
 | order by Timestamp desc
 ```
 
 ## APT33
 
-The names of the group’s tools, DNS used as a tunnel, `certutil` that decodes a file, a run key, or an Office program that starts a shell.
+The names of the group’s tools, DNS used as a tunnel, `certutil` that decodes a file, a run key, an Office program that starts a shell, or a connection to a domain from the report of 2017 on the group.
 
 Reads `DeviceProcessEvents`, `DeviceNetworkEvents`. ATT&CK T1071.004, T1140, T1547.001.
 
-**Worth changing.** `RemoteIP` holds an address and never a name. Search `.ir`, `wordpress.com` and `blogspot.com` in `RemoteUrl`.
+**Keep in mind.** The names and the domains come from the [FireEye report of 20 September 2017](https://cloud.google.com/blog/topics/threat-intelligence/apt33-insights-into-iranian-cyber-espionage) on the group.
 
 ```kql
 // APT33
-DeviceProcessEvents
-| where Timestamp > ago(24h)
-| where ProcessCommandLine has_any (
-    "TURNEDUP",         // Known APT33 backdoor
-    "DROPSHOT",         // APT33 dropper
-    "SHAPESHIFT",       // APT33 wiper
-    "nslookup -q=TXT",  // DNS tunneling technique
-    "certutil -decode", // Certificate utility abuse
-    "schtasks /create /tn \"Adobe\"", // Persistence mechanism
-    "reg add HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"
-) or InitiatingProcessCommandLine has_any (
-    "winword.exe",
-    "excel.exe",
-    "outlook.exe"
-) and ProcessCommandLine has_any (
-    "powershell.exe",
-    "cmd.exe /c",
-    "rundll32.exe"
-)
-| join kind=leftouter (
-    DeviceNetworkEvents
+let KnownDomains = dynamic([     // FireEye, 20 September 2017
+    "managehelpdesk.com", "microsoftupdated.com", "microsoftupdated.net", "osupd.com",
+    "chromup.com", "securityupdated.com", "googlmail.net", "mywinnetwork.ddns.net",
+    "syn.broadcaster.rocks"
+]);
+union
+    (DeviceProcessEvents
     | where Timestamp > ago(24h)
-    | where RemotePort in (80, 443, 53)
-    | where RemoteIP has_any (
-        ".ir",              // Iranian TLD
-        "185.15.247.140",   // reported for APT33, check the date
-        "wordpress.com",    // Compromised WordPress sites
-        "blogspot.com"      // Compromised blog platforms
-    )
-    | summarize NetworkActivity = count() by DeviceName
-) on DeviceName
+    | extend Found = case(
+        ProcessCommandLine has_any ("TURNEDUP", "DROPSHOT", "SHAPESHIFT"), "NameOfATool",
+        FileName =~ "nslookup.exe" and ProcessCommandLine matches regex @"(?i)-(q|type|querytype)=txt", "DnsTunnel",
+        FileName =~ "certutil.exe" and ProcessCommandLine matches regex @"(?i)[-/]decode", "CertutilDecodes",
+        FileName =~ "reg.exe" and ProcessCommandLine has "add" and ProcessCommandLine has @"CurrentVersion\Run", "RunKey",
+        InitiatingProcessFileName in~ ("winword.exe", "excel.exe", "outlook.exe")
+            and FileName in~ ("powershell.exe", "cmd.exe", "rundll32.exe", "wscript.exe", "mshta.exe"), "OfficeStartsAShell",
+        "")
+    | where isnotempty(Found)),
+    (DeviceNetworkEvents
+    | where Timestamp > ago(24h)
+    | where RemoteUrl has_any (KnownDomains)
+    | extend Found = "KnownDomain")
 | project
     Timestamp,
     DeviceName,
-    AccountName,
+    Found,
+    Account = coalesce(AccountName, InitiatingProcessAccountName),
+    FileName,
     ProcessCommandLine,
-    InitiatingProcessCommandLine,
-    NetworkActivity
+    RemoteUrl,
+    RemoteIP,
+    InitiatingProcessFileName,
+    InitiatingProcessCommandLine
 | order by Timestamp desc
 ```
 
 ## Mail to government bodies
 
-Mail to government addresses in eight countries with a subject such as account verification or budget approval, or a risky attachment.
+Mail from outside to government addresses in eight countries with a subject such as account verification or budget approval, or a risky attachment.
 
-Reads `EmailEvents`. ATT&CK T1566.001.
+Reads `EmailEvents`, `EmailAttachmentInfo`. ATT&CK T1566.001.
 
-**Change first.** The names of attachments are in `EmailAttachmentInfo`. Join it on `NetworkMessageId`, or take `AttachmentName` out of both places. `!has_any` does not exist: write `not (SenderFromAddress has_any (…))`.
+**Keep in mind.** A tenant sees only its own mail. This one is for a government body, or for whoever runs the mail of several.
 
 ```kql
 // Mail to government bodies
+let Government = @"(?i)\.gov\.(kw|sa|ae|qa|om|bh|jo|eg)$";
 EmailEvents
 | where Timestamp > ago(24h)
-| where RecipientEmailAddress has_any (
-    ".gov.kw",          // Kuwait government
-    ".gov.sa",          // Saudi Arabia government
-    ".gov.ae",          // UAE government
-    ".gov.qa",          // Qatar government
-    ".gov.om",          // Oman government
-    ".gov.bh",          // Bahrain government
-    ".gov.jo",          // Jordan government
-    ".gov.eg",          // Egypt government
-    "@moi.",            // Ministry of Interior variants
-    "@mof.",            // Ministry of Finance variants
-    "@mod.",            // Ministry of Defense variants
-    "@parliament.",     // Parliamentary institutions
-    "@cbk.gov.kw",      // Central Bank of Kuwait
-    "@sama.gov.sa"      // Saudi Arabian Monetary Authority
-) and (
-    Subject has_any (
-        "Urgent: Security Update",
-        "Account Verification Required",
-        "Document Sharing",
-        "Meeting Request",
-        "Budget Approval",
-        "Security Alert",
-        "System Maintenance",
-        "Regional Conference"
-    ) or AttachmentName has_any (
-        ".scr", ".pif", ".exe",
-        ".docm", ".xlsm", ".pptm",
-        "Invoice.pdf", "Document.pdf"
-    )
-)
-| where SenderFromAddress !has_any (
-    ".gov.kw", ".gov.sa", ".gov.ae",
-    "@microsoft.com", "@office.com"
-)
+| where EmailDirection == "Inbound"
+| where RecipientEmailAddress matches regex Government
+| where not (SenderFromDomain matches regex Government)
+| join kind=leftouter (
+    EmailAttachmentInfo
+    | where Timestamp > ago(24h)
+    | where tolower(extract(@"\.([A-Za-z0-9]+)$", 1, FileName)) in ("exe", "js", "vbs", "lnk", "iso", "zip", "rar", "docm", "xlsm")
+    | summarize RiskyFiles = make_set(FileName, 10) by NetworkMessageId, RecipientEmailAddress
+) on NetworkMessageId, RecipientEmailAddress
+| where Subject has_any (
+    "Security Update",
+    "Account Verification",
+    "Document Sharing",
+    "Meeting Request",
+    "Budget Approval",
+    "Security Alert",
+    "System Maintenance",
+    "Regional Conference"
+) or array_length(RiskyFiles) > 0
 | project
     Timestamp,
     RecipientEmailAddress,
     SenderFromAddress,
+    SenderDisplayName,
     Subject,
-    AttachmentName,
+    RiskyFiles,
     ThreatTypes,
     DeliveryAction
 | order by Timestamp desc
@@ -176,218 +144,182 @@ EmailEvents
 
 A machine named after SCADA, a PLC or a refinery, or running WinCC, FactoryTalk or Citect, that connects to a public address on an unusual port, looks around the network or copies and packs files.
 
-Reads `DeviceProcessEvents`, `DeviceNetworkEvents`. ATT&CK T1020.
+Reads `DeviceProcessEvents`, `DeviceNetworkEvents`. ATT&CK T1082, T1560.
 
 ```kql
 // Energy and industrial machines
-union DeviceProcessEvents, DeviceNetworkEvents
-| where Timestamp > ago(24h)
-| where DeviceName has_any (
-    "SCADA", "HMI", "PLC", "RTU",        // Industrial control systems
-    "ARAMCO", "ADNOC", "DEMOENERGY-A", "QP", // Major regional energy companies (DEMOENERGY-A is a fictional placeholder)
-    "REFINERY", "PIPELINE", "DRILLING"    // Infrastructure keywords
-) or ProcessCommandLine has_any (
-    "Wonderware",       // SCADA software
-    "FactoryTalk",      // Rockwell Automation
-    "WinCC",            // Siemens SCADA
-    "Citect",           // Schneider Electric
-    "GE iFIX",          // GE Digital SCADA
-    "Historian",        // Process data historians
-    "OPC",              // OLE Process Control
-    "Modbus",           // Industrial protocol
-    "DNP3"              // Distributed Network Protocol
-)
-| where (
-    // Suspicious network activity
-    (RemoteIPType == "Public" and RemotePort !in (80, 443, 53))
-    or
-    // Suspicious process execution
-    (ProcessCommandLine has_any (
-        "net user", "net group", "whoami",
-        "systeminfo", "tasklist", "netstat",
-        "ping", "nslookup", "tracert"
-    ))
-    or
-    // File system access
-    (ActionType == "ProcessCreated" and ProcessCommandLine has_any (
-        "copy", "xcopy", "robocopy",
-        "7z", "winrar", "zip"
-    ))
-)
+let PlantMachines = materialize(
+    DeviceProcessEvents
+    | where Timestamp > ago(7d)
+    | where DeviceName has_any (
+        "SCADA", "HMI", "PLC", "RTU",               // control systems
+        "REFINERY", "PIPELINE", "DRILLING",
+        "DEMOENERGY-A"                              // an invented name, put the pattern of your own here
+    ) or ProcessCommandLine has_any (
+        "Wonderware", "FactoryTalk", "WinCC", "Citect", "iFIX", "Historian"
+    )
+    | distinct DeviceId
+);
+union
+    (DeviceNetworkEvents
+    | where Timestamp > ago(24h)
+    | where DeviceId in (PlantMachines)
+    | where ActionType != "InboundConnectionAccepted"
+    | where RemoteIPType == "Public" and RemotePort !in (80, 443, 53)
+    | extend Found = "UnusualPort"),
+    (DeviceProcessEvents
+    | where Timestamp > ago(24h)
+    | where DeviceId in (PlantMachines)
+    | extend Found = case(
+        FileName in~ ("net.exe", "whoami.exe", "systeminfo.exe", "tasklist.exe", "netstat.exe", "nslookup.exe", "tracert.exe"), "LooksAround",
+        FileName in~ ("xcopy.exe", "robocopy.exe", "7z.exe", "winrar.exe", "rar.exe"), "CopiesOrPacks",
+        "")
+    | where isnotempty(Found))
 | project
     Timestamp,
     DeviceName,
-    ActionType,
+    Found,
+    Account = coalesce(AccountName, InitiatingProcessAccountName),
+    FileName,
     ProcessCommandLine,
     RemoteIP,
     RemotePort,
-    AccountName
+    InitiatingProcessFileName
 | order by Timestamp desc
 ```
 
 ## Mail to banks
 
-Mail to banks of the region from an address such as swift@ or treasury@, about a transfer, a KYC update or a circular, with the number of its links on free endings.
+Mail to a bank from an address outside such as swift@ or treasury@, about a transfer, a KYC update or a circular, with the number of its links on much abused endings.
 
-Reads `EmailEvents`, `EmailUrlInfo`. ATT&CK T1566.001.
+Reads `EmailEvents`, `EmailUrlInfo`. ATT&CK T1566.002, T1684.001.
 
-**Change first.** The names of attachments are in `EmailAttachmentInfo`. Join it on `NetworkMessageId`, or take `AttachmentName` out of both places.
+**Keep in mind.** A tenant sees only its own mail, so put the domains of your own bank in place of the invented one.
 
 ```kql
 // Mail to banks
+let BankDomains = @"(?i)@(demobank-a\.example|demobank-b\.example)$";      // your own domains
+let AbusedEndings = @"(?i)\.(top|xyz|icu|sbs|cfd|vip|cc|xin|rest|help|cyou)$";
 EmailEvents
 | where Timestamp > ago(24h)
-| where RecipientEmailAddress has_any (
-    "@demobank-a.example", "@cbk.gov.kw", // Kuwait (demobank-a.example is a fictional placeholder)
-    "@samba.com", "@alrajhi-bank.com", "@riyadbank.com",  // Saudi Arabia
-    "@adcb.com", "@nbad.com", "@fab.ae",                  // UAE
-    "@qnb.com", "@cbq.qa",                                // Qatar
-    "@bankdhofar.com", "@bankmuscat.com",                 // Oman
-    "@bbb.com.bh", "@nbonline.com.bh",                    // Bahrain
-    "@nbe.com.eg", "@banquemisr.com"                      // Egypt
-) and (
-    SenderFromAddress has_any (
-        "noreply@", "no-reply@", "donotreply@",
-        "security@", "admin@", "support@",
-        "swift@", "correspondent@", "treasury@"
-    ) and Subject has_any (
-        "SWIFT Message", "Wire Transfer",
-        "Account Security", "KYC Update",
-        "Compliance Alert", "AML Notice",
-        "Correspondent Banking", "Settlement",
-        "Regulatory Update", "CBK Circular"
-    )
-) or AttachmentName has_any (
-    "swift_message.pdf", "transfer_details.xlsx",
-    "kyc_form.docm", "compliance.xlsm",
-    "statement.pdf", "invoice.scr"
+| where EmailDirection == "Inbound"
+| where RecipientEmailAddress matches regex BankDomains
+| where SenderFromAddress matches regex @"(?i)^(no-?reply|donotreply|security|admin|support|swift|correspondent|treasury)@"
+| where Subject has_any (
+    "SWIFT Message", "Wire Transfer",
+    "Account Security", "KYC Update",
+    "Compliance Alert", "AML Notice",
+    "Correspondent Banking", "Settlement",
+    "Regulatory Update", "CBK Circular"
 )
-| where not (SenderFromAddress has_any (
-    "@swift.com", "@mastercard.com", "@visa.com",
-    "@reuters.com", "@bloomberg.com"
-))
+| where not (SenderFromDomain matches regex @"(?i)(^|\.)(swift\.com|cbk\.gov\.kw|mastercard\.com|visa\.com)$")
 | join kind=leftouter (
     EmailUrlInfo
     | where Timestamp > ago(24h)
-    | where Url has_any (".tk", ".ml", ".ga", ".cf") // Suspicious TLDs
-    | summarize SuspiciousUrls = count() by NetworkMessageId
+    | where UrlDomain matches regex AbusedEndings
+    | summarize AbusedLinks = dcount(Url) by NetworkMessageId
 ) on NetworkMessageId
 | project
     Timestamp,
     RecipientEmailAddress,
     SenderFromAddress,
+    SenderDisplayName,
     Subject,
-    AttachmentName,
-    SuspiciousUrls,
-    ThreatTypes
-| order by Timestamp desc
+    AbusedLinks = coalesce(AbusedLinks, 0),
+    ThreatTypes,
+    DeliveryAction
+| order by AbusedLinks desc, Timestamp desc
 ```
 
 ## Agent Tesla
 
-Programs that run from Temp or AppData, files such as passwords.txt under Roaming, and a run key that names the malware.
+Programs with throwaway names that run from Temp or AppData, files such as passwords.txt under Roaming, and a run key that starts one of them, with the number of connections that programs in those folders made to mail and FTP ports.
 
-Reads `DeviceProcessEvents`, `DeviceFileEvents`, `DeviceRegistryEvents`, `DeviceNetworkEvents`. ATT&CK T1056.001, T1041.
+Reads `DeviceProcessEvents`, `DeviceFileEvents`, `DeviceRegistryEvents`, `DeviceNetworkEvents`. ATT&CK T1056.001, T1048.003, T1547.001.
 
-**Worth changing.** The ranges and the mail services are compared with an address, so that part is silent. Use `ipv4_is_in_any_range` for the ranges and `RemoteUrl` for the names.
+**Keep in mind.** This malware sends what it stole by mail, by FTP or over the web ([MITRE ATT&CK S0331](https://attack.mitre.org/software/S0331/)). A program in AppData that talks to port 587 and is not a mail program is the strongest of these signs.
 
 ```kql
 // Agent Tesla
+let SendsOut = DeviceNetworkEvents
+    | where Timestamp > ago(24h)
+    | where RemoteIPType == "Public" and RemotePort in (21, 25, 465, 587)      // FTP and mail
+    | where InitiatingProcessFolderPath has_any (@"\Temp\", @"\AppData\")
+    | summarize MailOrFtpConnections = count(), SentBy = make_set(InitiatingProcessFileName, 10) by DeviceId;
 union DeviceProcessEvents, DeviceFileEvents, DeviceRegistryEvents
 | where Timestamp > ago(24h)
-| where (
-    // Process indicators
-    (ProcessCommandLine has_any (
-        "AgentTesla", "tesla", "agent.exe",
-        "Stub.exe", "Client.exe", "Server.exe",
-        "temp.exe", "update.exe", "install.exe"
-    ) and FolderPath has_any ("\\Temp\\", "\\AppData\\"))
-    or
-    // File system indicators
-    (FileName has_any (
-        "kl.txt", "passwords.txt", "cookies.txt",
-        "history.txt", "screenshots.jpg"
-    ) and FolderPath has "\\AppData\\Roaming\\")
-    or
-    // Registry persistence
-    (RegistryKey has_any (
-        "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run",
-        "SOFTWARE\\Classes\\exefile\\shell\\open\\command"
-    ) and RegistryValueData has_any (
-        "tesla", "agent", "stub", "client"
-    ))
-)
-| join kind=leftouter (
-    DeviceNetworkEvents
-    | where Timestamp > ago(24h)
-    | where RemoteIP has_any (
-        // reported for Agent Tesla, check the date
-        "185.183.96.0/24",
-        "185.244.25.0/24",
-        "193.29.187.0/24",
-        "mail.ru", "yandex.ru", // Common exfil destinations
-        "tutanota.com", "protonmail.com"
-    )
-    | summarize C2Communications = count() by DeviceName
-) on DeviceName
+| extend Found = case(
+    ActionType == "ProcessCreated" and FolderPath has_any (@"\Temp\", @"\AppData\")
+        and FileName in~ ("agent.exe", "stub.exe", "client.exe", "server.exe", "temp.exe", "install.exe"), "ThrowawayName",
+    ActionType == "FileCreated" and FolderPath has @"\AppData\Roaming\"
+        and FileName in~ ("kl.txt", "passwords.txt", "cookies.txt", "history.txt", "screenshots.jpg"), "StolenData",
+    ActionType == "RegistryValueSet" and RegistryKey has @"CurrentVersion\Run"
+        and RegistryValueData has_any (@"\Temp\", @"\AppData\")
+        and RegistryValueData has_any ("tesla", "agent.exe", "stub.exe", "client.exe", "server.exe"), "RunKey",
+    "")
+| where isnotempty(Found)
+| join kind=leftouter SendsOut on DeviceId
 | project
     Timestamp,
     DeviceName,
-    ActionType,
-    ProcessCommandLine,
+    Found,
+    MailOrFtpConnections = coalesce(MailOrFtpConnections, 0),
+    SentBy,
     FileName,
+    FolderPath,
+    ProcessCommandLine,
     RegistryKey,
-    C2Communications
-| order by Timestamp desc
+    RegistryValueData,
+    InitiatingProcessFileName
+| order by MailOrFtpConnections desc, Timestamp desc
 ```
 
 ## Lokibot
 
-A program that closes the browser and reads its profile, the Wi-Fi keys, the stored Windows passwords or a wallet, with the number of files such as cookies.txt on the same machine.
+A command that closes the browser, or reads its profile, the Wi-Fi keys, the stored Windows passwords or a wallet, with the number of files such as cookies.txt on the same machine.
 
-Reads `DeviceProcessEvents`, `DeviceFileEvents`. ATT&CK T1555, T1005.
+Reads `DeviceProcessEvents`, `DeviceFileEvents`. ATT&CK T1555, T1555.003.
+
+**Keep in mind.** What it takes is in the advisory [AA20-266A](https://us-cert.cisa.gov/ncas/alerts/aa20-266a) of 22 September 2020. The malware reads most of it from inside its own process and leaves no command line, so this query sees the kits that call other programs for it.
 
 ```kql
 // Lokibot
 DeviceProcessEvents
 | where Timestamp > ago(24h)
-| where ProcessCommandLine has_any (
-    "sqlite3.exe", "sqlite.exe",     // Database access tools
-    "taskkill /im chrome.exe",       // Browser process termination
-    "taskkill /im firefox.exe",
-    "taskkill /im opera.exe",
-    "reg query HKCU\\Software",      // Registry enumeration
-    "dir /s *.txt", "dir /s *.db",   // File system enumeration
-    "netsh wlan show profiles",      // WiFi password extraction
-    "cmdkey /list"                   // Windows credential manager
-) or InitiatingProcessCommandLine has_any (
-    "rundll32.exe", "regsvr32.exe",
-    "mshta.exe", "wscript.exe"
-) and ProcessCommandLine has_any (
-    "Local\\Google\\Chrome\\User Data",
-    "AppData\\Roaming\\Mozilla\\Firefox",
-    "AppData\\Roaming\\Opera",
-    "Microsoft\\Protect\\", // DPAPI
-    "Application Data\\Bitcoin",
-    "wallet.dat"
-)
+| extend Found = case(
+    FileName =~ "taskkill.exe" and ProcessCommandLine has_any ("chrome.exe", "msedge.exe", "firefox.exe", "opera.exe"), "ClosesTheBrowser",
+    FileName =~ "netsh.exe" and ProcessCommandLine has "wlan" and ProcessCommandLine has_any ("profile", "profiles"), "WiFiKeys",
+    FileName =~ "cmdkey.exe" and ProcessCommandLine has "list", "StoredPasswords",
+    FileName in~ ("sqlite3.exe", "sqlite.exe"), "ReadsADatabase",
+    ProcessCommandLine has_any (
+        @"Google\Chrome\User Data",
+        @"Microsoft\Edge\User Data",
+        @"Mozilla\Firefox\Profiles",
+        @"Microsoft\Protect\"            // the keys that Windows protects passwords with
+    ) and FileName in~ ("cmd.exe", "powershell.exe", "xcopy.exe", "robocopy.exe", "rundll32.exe"), "BrowserProfile",
+    ProcessCommandLine has "wallet.dat", "Wallet",
+    "")
+| where isnotempty(Found)
 | join kind=leftouter (
     DeviceFileEvents
     | where Timestamp > ago(24h)
-    | where FileName has_any (
+    | where ActionType == "FileCreated"
+    | where FileName in~ (
         "passwords.txt", "cookies.txt", "autofill.txt",
         "history.txt", "bookmarks.txt", "wallets.txt"
     )
-    | summarize StolenFiles = count() by DeviceName
-) on DeviceName
+    | summarize StolenFiles = count() by DeviceId
+) on DeviceId
 | project
     Timestamp,
     DeviceName,
     AccountName,
+    Found,
+    StolenFiles = coalesce(StolenFiles, 0),
     ProcessCommandLine,
-    InitiatingProcessCommandLine,
-    StolenFiles
-| order by Timestamp desc
+    InitiatingProcessFileName,
+    InitiatingProcessCommandLine
+| order by StolenFiles desc, Timestamp desc
 ```
 
 ## Telecom machines
@@ -400,52 +332,51 @@ Reads `DeviceLogonEvents`, `DeviceProcessEvents`. ATT&CK T1021.
 // Telecom machines
 DeviceLogonEvents
 | where Timestamp > ago(24h)
-| where DeviceName has_any (
-    "TELECOM", "MOBILE", "STC", "ETISALAT",
-    "DEMOTEL-B", "DEMOTEL-A", "DU", "DEMOTEL-C", "ORANGE"  // DEMOTEL names are fictional placeholders
-) or AccountName has_any (
-    "telecom", "network", "radius", "diameter",
-    "hss", "mme", "sgw", "pgw"  // 4G/5G core network elements
-)
+| where ActionType == "LogonSuccess"
 | where LogonType in ("Network", "RemoteInteractive")
+| where DeviceName has_any (
+    "TELECOM", "HLR", "HSS", "MME", "BILLING",
+    "DEMOTEL-A"                                    // an invented name, put the pattern of your own here
+) or AccountName has_any ("telecom", "radius", "diameter", "hss", "mme", "sgw", "pgw")
 | join kind=inner (
     DeviceProcessEvents
     | where Timestamp > ago(24h)
     | where ProcessCommandLine has_any (
-        "ss7", "sigtran", "diameter", "gtp",  // Telecom protocols
-        "snmp", "netconf", "cli",             // Network management
-        "subscriber", "imsi", "imei",         // Subscriber management
-        "hlr", "hss", "auc",                  // Telecom databases
-        "charging", "billing", "cdr"          // Billing systems
+        "ss7", "sigtran", "diameter", "gtp",       // the protocols between networks
+        "subscriber", "imsi", "imei",              // subscribers
+        "hlr", "hss", "auc",                       // the databases that hold them
+        "charging", "billing", "cdr"               // billing
     )
-    | summarize TelecomProcesses = count() by DeviceName
-) on DeviceName
-| where TelecomProcesses > 5
+    | summarize TelecomCommands = count() by DeviceId
+    | where TelecomCommands > 5
+) on DeviceId
 | project
     Timestamp,
     DeviceName,
     AccountName,
     LogonType,
     RemoteIP,
-    TelecomProcesses
+    RemoteDeviceName,
+    TelecomCommands
 | order by Timestamp desc
 ```
 
 ## Lures from the news
 
-A subject about a country, a summit or oil prices, or a sender who claims to be an embassy or a news agency, with the number of short or file sharing links.
+Mail from outside with a subject about a country, a summit or oil prices, or a sender who claims to be an embassy or a news agency, with the number of short or file sharing links. Those with the most links come first.
 
 Reads `EmailEvents`, `EmailUrlInfo`. ATT&CK T1566.002.
 
-**Change first.** `and not SenderFromAddress has_any (…)` needs brackets: `and not (SenderFromAddress has_any (…))`.
+**Keep in mind.** Leave your own country out of the list. Its name is in half of your mail.
 
 ```kql
 // Lures from the news
 EmailEvents
 | where Timestamp > ago(24h)
+| where EmailDirection == "Inbound"
 | where Subject has_any (
     "Yemen", "Syria", "Iran", "Israel", "Palestine",
-    "Saudi", "Qatar", "Emirates", "Kuwait", "Bahrain",
+    "Saudi", "Qatar", "Emirates", "Bahrain",
     "Regional Summit", "GCC Meeting", "Arab League",
     "Nuclear Deal", "Oil Prices", "OPEC",
     "Military Exercise", "Defense Cooperation"
@@ -454,28 +385,27 @@ EmailEvents
     "Embassy", "Consulate", "Ambassador",
     "Regional Office", "Press Office",
     "News Agency", "Media Center"
-) and not SenderFromAddress has_any (
-    "@reuters.com", "@ap.org", "@bbc.com",
-    "@cnn.com", "@aljazeera.com"
 )
+| where SenderFromDomain !in~ ("reuters.com", "ap.org", "bbc.com", "cnn.com", "aljazeera.com")
 | join kind=leftouter (
     EmailUrlInfo
     | where Timestamp > ago(24h)
-    | where Url has_any (
-        ".tk", ".ml", ".ga", ".cf",     // Free domains
-        "bit.ly", "tinyurl.com",        // URL shorteners
-        "dropbox.com", "drive.google.com" // File sharing
-    )
-    | summarize SuspiciousUrls = count() by NetworkMessageId
+    | where UrlDomain in~ (
+        "bit.ly", "tinyurl.com", "t.co",                                  // shorteners
+        "dropbox.com", "www.dropbox.com", "drive.google.com", "mega.nz"   // file sharing
+    ) or UrlDomain matches regex @"(?i)\.(top|xyz|icu|sbs|cfd|vip|cc|xin|rest|help|cyou)$"
+    | summarize Links = dcount(Url), LinkDomains = make_set(UrlDomain, 10) by NetworkMessageId
 ) on NetworkMessageId
 | project
     Timestamp,
     RecipientEmailAddress,
     SenderFromAddress,
+    SenderDisplayName,
     Subject,
-    SuspiciousUrls,
+    Links = coalesce(Links, 0),
+    LinkDomains,
     DeliveryAction
-| order by Timestamp desc
+| order by Links desc, Timestamp desc
 ```
 
 ## Your own list of addresses
@@ -484,69 +414,58 @@ Any connection to an address on a list that you keep at the top of the query.
 
 Reads `DeviceNetworkEvents`.
 
-**Worth changing.** For ranges write `ipv4_is_in_any_range(RemoteIP, RegionalIOCs)`.
-
 ```kql
 // Your own list of addresses
-let RegionalIOCs = pack_array(
-    "185.183.96.0/24",    // examples, put your own list here
-    "185.244.25.0/24",
-    "193.29.187.0/24"
-);
+let MyList = dynamic([
+    "192.0.2.0/24",         // three ranges that are kept for examples and belong to nobody
+    "198.51.100.0/24",      // put your own list here
+    "203.0.113.0/24"
+]);
 DeviceNetworkEvents
-| where RemoteIP in (RegionalIOCs)
-| project Timestamp, DeviceName, RemoteIP, LocalPort, RemotePort
+| where Timestamp > ago(24h)
+| where ipv4_is_in_any_range(RemoteIP, MyList)
+| project Timestamp, DeviceName, ActionType, RemoteIP, RemotePort, RemoteUrl, InitiatingProcessFileName, InitiatingProcessCommandLine
+| order by Timestamp desc
 ```
 
 ## A list kept in MISP
 
-The same, with the list read from a MISP server.
+The same, with the list read from a text file that you export from a MISP server.
 
 Reads `DeviceNetworkEvents`.
 
-**Worth changing.** The address in the query is an example. Write the address of an export on your own server that Microsoft can reach.
+**Keep in mind.** The address in the query is an example. Put your export, one address on each line, where Microsoft can read it over HTTPS without signing in, because `externaldata` sends no key to your server.
 
 ```kql
 // A list kept in MISP
-externaldata(Indicator:string, Type:string, Source:string)
-[@"https://misp.example/attributes/restSearch.json"]
-with(format="json")
-| join kind=inner (
-    DeviceNetworkEvents
-    | where Timestamp > ago(24h)
-) on $left.Indicator == $right.RemoteIP
+let MispAddresses = externaldata(Indicator: string)
+    [@"https://misp.example/exports/addresses.txt"]
+    with (format = "txt");
+DeviceNetworkEvents
+| where Timestamp > ago(24h)
+| where RemoteIP in (MispAddresses)
+| project Timestamp, DeviceName, ActionType, RemoteIP, RemotePort, RemoteUrl, InitiatingProcessFileName, InitiatingProcessCommandLine
+| order by Timestamp desc
 ```
 
 ## Lists of recipients
 
-Lines to add to a query on `EmailEvents`. The `.example` names are invented: put your own in their place.
+Lines to add to a query on `EmailEvents` when you run the mail of several organisations and want to see one country at a time. The `.example` names are invented: put your own in their place.
 
 Kuwait
 
 ```kusto
-| where RecipientEmailAddress has_any (
-    ".gov.kw", "@kuna.net.kw", "@cbk.gov.kw",
-    "@demobank-a.example", "@demobank-b.example", "@demobank-c.example",
-    "@demoenergy-a.example", "@demoenergy-b.example", "@demoenergy-c.example"
-)
+| where RecipientEmailAddress matches regex @"(?i)(\.gov\.kw|@kuna\.net\.kw|\.edu\.kw|@demobank-a\.example|@demoenergy-a\.example)$"
 ```
 
 United Arab Emirates
 
 ```kusto
-| where RecipientEmailAddress has_any (
-    ".gov.ae", ".ac.ae", "@adnoc.ae",
-    "@emirates.com", "@etisalat.ae", "@du.ae",
-    "@adcb.com", "@nbad.com", "@fab.ae"
-)
+| where RecipientEmailAddress matches regex @"(?i)(\.gov\.ae|\.ac\.ae|@bank-uae\.example)$"
 ```
 
 Saudi Arabia
 
 ```kusto
-| where RecipientEmailAddress has_any (
-    ".gov.sa", ".edu.sa", "@aramco.com",
-    "@saudia.com", "@stc.com.sa", "@sabic.com",
-    "@samba.com", "@alrajhi-bank.com"
-)
+| where RecipientEmailAddress matches regex @"(?i)(\.gov\.sa|\.edu\.sa|@bank-ksa\.example)$"
 ```

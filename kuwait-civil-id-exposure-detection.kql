@@ -1,19 +1,25 @@
 // Civil ID numbers in the clear
-// Twelve digits that begin with 1, 2 or 3, in a command line, a device event or the subject of a message.
-// The digits are not checked further, so other long numbers appear too. The answer shows each number in full: treat it as personal data.
-let kw_civil_id_regex = @"\b[123]\d{11}\b";
+// Twelve digits in the shape of a Kuwaiti Civil ID: a first digit for the century, a date of birth, and five more digits.
+// They are looked for in a command line, a device event and the subject of a message, over the last day.
+// The check digit is not worked out here, so other long numbers appear too. The answer shows each number in full: treat it as personal data.
+// Reads DeviceProcessEvents and DeviceEvents (Defender for Endpoint Plan 2) and EmailEvents (Defender for Office 365 Plan 2). A table you do not have is left out.
+let CivilId = @"\b[123]\d{2}(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])\d{5}\b";
 union isfuzzy=true
 (
     DeviceProcessEvents
-    | project TimeGenerated, TableName="DeviceProcessEvents", Host=DeviceName, Text=tostring(ProcessCommandLine)
+    | where Timestamp > ago(1d)
+    | project Timestamp, TableName = "DeviceProcessEvents", Place = DeviceName, Text = ProcessCommandLine
 ),
 (
     DeviceEvents
-    | project TimeGenerated, TableName="DeviceEvents", Host=DeviceName, Text=tostring(AdditionalFields)
+    | where Timestamp > ago(1d)
+    | project Timestamp, TableName = "DeviceEvents", Place = DeviceName, Text = tostring(AdditionalFields)
 ),
 (
     EmailEvents
-    | project TimeGenerated, TableName="EmailEvents", Host=NetworkMessageId, Text=strcat(SenderFromAddress, " ", Subject)
+    | where Timestamp > ago(1d)
+    | project Timestamp, TableName = "EmailEvents", Place = RecipientEmailAddress, Text = Subject
 )
-| where Text matches regex kw_civil_id_regex
-| extend KuwaitCivilID = extract(kw_civil_id_regex, 0, Text)
+| where Text matches regex CivilId
+| extend KuwaitCivilID = extract(CivilId, 0, Text)
+| order by Timestamp desc

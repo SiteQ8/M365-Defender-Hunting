@@ -1,30 +1,34 @@
 // ATM malware, the first query of Banking-Specific-Queries.md
-// ParentProcessName is not a column of this table: write InitiatingProcessFileName before you run it.
+// A program on an ATM that has a name from the FBI warning about jackpotting of February 2026,
+// or whose command line names XFS or the software of an ATM maker.
+// Reads DeviceProcessEvents, needs Defender for Endpoint Plan 2.
+let JackpotNames = dynamic([     // FBI FLASH-20260219-001, 19 February 2026
+    "Newage.exe", "Color.exe", "Levantaito.exe", "NCRApp.exe", "Promo.exe",
+    "WinMonitor.exe", "WinMonitorCheck.exe", "Anydesk1.exe", "sdelete.exe"
+]);
 DeviceProcessEvents
 | where Timestamp > ago(24h)
 | where DeviceName has_any ("ATM", "NCR", "DIEBOLD", "WINCOR")
-| where ProcessCommandLine has_any (
-    "CSCSERVICE.EXE",    // Common ATM jackpot malware
-    "DISPENSR",          // Cash dispenser interface
-    "XFS",               // eXtensions for Financial Services
-    "MSXFS",             // Microsoft XFS
-    "AGILIS",            // ATM software component
-    "APTRA",             // NCR ATM software
-    "PROCASH",           // ATM cash management
-    "*.xfs"              // XFS configuration files
-) or InitiatingProcessCommandLine has_any (
-    "svchost.exe -k CSCSERVICE",
-    "rundll32.exe *xfs*",
-    "regsvr32.exe *xfs*"
-)
-| where not (ProcessCommandLine has_any ("legitATMService.exe", "authorizedATMUpdate.exe"))
-| project 
+| where FileName in~ (JackpotNames)
+    or InitiatingProcessFileName in~ (JackpotNames)
+    or ProcessCommandLine has_any (
+        "Restaurar.bat", "Restauraropteva.bat",   // from the same FBI warning
+        "XFS", "MSXFS",                           // eXtensions for Financial Services, the layer that drives the dispenser
+        "APTRA",                                  // ATM software of NCR
+        "AGILIS",                                 // ATM software of Diebold
+        "PROCASH"                                 // ATM software of Diebold Nixdorf
+    )
+    or (InitiatingProcessFileName in~ ("rundll32.exe", "regsvr32.exe") and InitiatingProcessCommandLine contains "xfs")
+| where FileName !in~ ("legitATMService.exe", "authorizedATMUpdate.exe")
+| project
     Timestamp,
-    DeviceName, 
+    DeviceName,
     AccountName,
+    FileName,
+    FolderPath,
     ProcessCommandLine,
+    InitiatingProcessFileName,
     InitiatingProcessCommandLine,
     ProcessId,
-    ParentProcessName,
-    MD5 = tostring(MD5)
+    MD5
 | order by Timestamp desc

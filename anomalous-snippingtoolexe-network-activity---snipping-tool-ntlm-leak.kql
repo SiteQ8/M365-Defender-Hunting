@@ -1,26 +1,28 @@
 // Rule Name: Anomalous SnippingTool.exe Network Activity
 // Author: Ali AlEnezi
-// Date: 2026-04-25
-// Description: Detects unusual network connections initiated by the Windows Snipping Tool. While SnippingTool may occasionally connect for telemetry or updates, active outbound connections to non-Microsoft endpoints are highly suspicious and could indicate process injection or masquerading.
-// MITRE ATT&CK: T1036.005 - Masquerading: Match Legitimate Name or Location
-
+// Date: 2026-04-25, last change 2026-12-22
+// Description: The Windows Snipping Tool connecting to a public address that does not belong to Microsoft.
+//   CVE-2026-33829, fixed on 14 April 2026, let a link that begins with ms-screensketch: make the tool open a file on a server of the attacker, and the server received the NTLMv2 hash of the person. A connection on port 445 is the mark of that.
+//   A connection elsewhere can also mean that another program runs under this name, or inside it.
+// Reads DeviceNetworkEvents, needs Defender for Endpoint Plan 2. Returns Timestamp, DeviceId and ReportId, so it can become a custom detection rule as it is.
+// MITRE ATT&CK: T1187 - Forced Authentication, T1036.005 - Masquerading: Match Legitimate Resource Name or Location
 DeviceNetworkEvents
-// Filter for network connections originating from the Snipping Tool process
+| where Timestamp > ago(7d)
 | where InitiatingProcessFileName =~ "snippingtool.exe"
-// Exclude private IP routing to reduce false positives from internal traffic
-| where not(ipv4_is_private(RemoteIP))
-// Tune here: Exclude known Microsoft telemetry or update domains to minimize false positives
-| where not(RemoteUrl contains "microsoft.com" or RemoteUrl contains "windows.com" or RemoteUrl contains "msftconnecttest.com")
-// Aggregate findings to provide a summary of the anomalous connections
-| summarize 
-    FirstSeen = min(TimeGenerated), 
-    LastSeen = max(TimeGenerated), 
-    ConnectionCount = count() 
-    by 
-    DeviceName, 
-    InitiatingProcessAccountName, 
-    InitiatingProcessFileName,
-    InitiatingProcessCommandLine, 
-    RemoteIP, 
-    RemotePort, 
+| where RemoteIPType == "Public"
+// Tune here: the domains of Microsoft that the tool may call
+| where not (RemoteUrl matches regex @"(?i)^(https?://)?([^/]+\.)?(microsoft|windows|msftconnecttest)\.com([/:]|$)")
+| summarize
+    (Timestamp, ReportId) = arg_max(Timestamp, ReportId),
+    FirstSeen = min(Timestamp),
+    ConnectionCount = count()
+    by
+    DeviceId,
+    DeviceName,
+    InitiatingProcessAccountName,
+    InitiatingProcessFolderPath,
+    InitiatingProcessCommandLine,
+    RemoteIP,
+    RemotePort,
     RemoteUrl
+| order by RemotePort == 445 desc, ConnectionCount desc

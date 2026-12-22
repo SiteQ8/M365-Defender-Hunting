@@ -9,7 +9,7 @@ Install-Module Microsoft.Graph.Authentication -Scope CurrentUser
 Connect-MgGraph -Scopes 'ThreatHunting.Read.All'
 ```
 
-An administrator has to approve these rights the first time.
+An administrator has to approve these rights the first time. The account you sign in with also needs a role: Security Reader is enough to run queries and to read rules, and changing a rule takes Security Administrator.
 
 ## Test-HuntingQueries.ps1
 
@@ -30,7 +30,7 @@ $results = foreach ($query in $queries) {
     $fault = $null
     try {
         $body   = @{ Query = $query.Groups[2].Value } | ConvertTo-Json
-        $answer = Invoke-MgGraphRequest -Method POST -ContentType 'application/json' -Body $body -Uri 'https://graph.microsoft.com/v1.0/security/runHuntingQuery'
+        $answer = Invoke-MgGraphRequest -Method POST -ContentType 'application/json; charset=utf-8' -Body $body -Uri 'https://graph.microsoft.com/v1.0/security/runHuntingQuery'
         $rows   = @($answer.results).Count
     }
     catch {
@@ -57,7 +57,7 @@ $results | ConvertTo-Html -Title 'Query test' | Set-Content $ReportPath -Encodin
 Four functions for the custom detection rules you already have. Reading them needs `CustomDetection.Read.All`, and changing them `CustomDetection.ReadWrite.All`.
 
 ```powershell
-$RulesUri = 'https://graph.microsoft.com/beta/security/rules/detectionRules'
+$RulesUri = 'https://graph.microsoft.com/v1.0/security/rules/detectionRules'
 
 function Get-RulePage {
     $next = $RulesUri
@@ -71,11 +71,12 @@ function Get-RulePage {
 function Get-CustomDetectionRules {
     foreach ($rule in Get-RulePage) {
         [pscustomobject]@{
-            Id       = $rule.id
-            Name     = $rule.displayName
-            Enabled  = $rule.isEnabled
-            Severity = $rule.detectionAction.alertTemplate.severity
-            LastRun  = $rule.lastRunDetails.status
+            Id        = $rule.id
+            Name      = $rule.displayName
+            Status    = $rule.status
+            Severity  = $rule.detectionAction.alertTemplate.severity
+            Frequency = $rule.schedule.frequency
+            Changed   = $rule.lastModifiedDateTime
         }
     }
 }
@@ -88,15 +89,15 @@ function Update-DetectionRule {
     )
     $change = @{}
     if ($PSBoundParameters.ContainsKey('NewQuery')) { $change.queryCondition = @{ queryText = $NewQuery } }
-    if ($PSBoundParameters.ContainsKey('Enabled')) { $change.isEnabled = $Enabled }
+    if ($PSBoundParameters.ContainsKey('Enabled')) { $change.status = if ($Enabled) { 'enabled' } else { 'disabled' } }
     $body = $change | ConvertTo-Json -Depth 5
-    Invoke-MgGraphRequest -Method PATCH -ContentType 'application/json' -Body $body -Uri "$RulesUri/$RuleId"
+    Invoke-MgGraphRequest -Method PATCH -ContentType 'application/json; charset=utf-8' -Body $body -Uri "$RulesUri/$RuleId"
 }
 
 function Disable-DetectionRulesByPattern {
     param([Parameter(Mandatory)] [string] $Pattern)
     foreach ($rule in Get-CustomDetectionRules) {
-        if ($rule.Enabled -and $rule.Name -like "*$Pattern*") {
+        if ($rule.Status -eq 'enabled' -and $rule.Name -like "*$Pattern*") {
             Update-DetectionRule -RuleId $rule.Id -Enabled $false | Out-Null
             $rule.Name
         }
@@ -119,4 +120,6 @@ Export-DetectionRulesToJson -ExportPath .\rules.json
 Disable-DetectionRulesByPattern -Pattern 'Test'
 ```
 
-Save your rules with `Export-DetectionRulesToJson` before you change any of them. Rules are still under the beta address of Microsoft Graph, which Microsoft may change, so try this part on a test tenant first.
+Save your rules with `Export-DetectionRulesToJson` before you change any of them, and try the change on a test tenant first.
+
+The rules are read from [version 1.0 of Microsoft Graph](https://learn.microsoft.com/graph/api/resources/security-detectionrule?view=graph-rest-1.0), where `status` says `enabled`, `disabled` or `autoDisabled`. Scripts written for the beta version read `isEnabled` and `lastRunDetails`, and Microsoft set 1 October 2026 as the day these two go. Version 1.0 does not say when a rule last ran or whether it failed: look in the portal for that.

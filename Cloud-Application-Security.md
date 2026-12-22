@@ -1,10 +1,8 @@
 # SharePoint, Teams, Exchange and Power Platform
 
-Twelve queries on what people do in SharePoint, OneDrive, Teams, Exchange Online and Power Platform. All of them read Defender for Cloud Apps, and one also reads the sign-in log.
+Twelve queries on what people do in SharePoint, OneDrive, Teams, Exchange Online and Power Platform. All of them need Defender for Cloud Apps with Microsoft 365 connected to it: in the Defender portal, Settings, Cloud apps, App connectors, and there the box Microsoft 365 activities. One also reads the sign-in log in a Microsoft Sentinel workspace.
 
-The names of the actions differ from tenant to tenant. See yours first with `CloudAppEvents | summarize count() by Application, ActionType`.
-
-The details of an event, such as the site, the recipient or the parameters of a rule, are kept in `RawEventData`. These queries look for them in `AdditionalFields`. When one of those columns comes back empty, change the one to the other.
+The details of an event, such as the site, the recipient or the parameters of a rule, are in `RawEventData`, with the names of the [audit log schema of Microsoft 365](https://learn.microsoft.com/office/office-365-management-api/office-365-management-activity-api-schema). To see which actions your tenant has, run `CloudAppEvents | summarize count() by Application, ActionType` over one day.
 
 ## A large download
 
@@ -12,52 +10,33 @@ Fifty downloads, or twenty documents, by one person within an hour.
 
 Reads `CloudAppEvents`. ATT&CK T1020, T1567.002.
 
-**Worth changing.** The size is worked out from the address of the site and stays empty. Go by the number of files.
+**Keep in mind.** Microsoft documents no field with the size of the file, so the query goes by the number of files.
 
 ```kql
 // A large download
 CloudAppEvents
 | where Timestamp > ago(24h)
-| where Application in ("Microsoft SharePoint Online", "Microsoft OneDrive for Business")
-| where ActionType in ("FileDownloaded", "FileSyncDownloadedFull", "FileDownloadedViaMobileApp")
-| extend FileExtension = extract(@"\.([^.]+)$", 1, ObjectName)
-| extend FileSizeMB = round(todouble(AdditionalFields.SiteUrl) / 1024 / 1024, 2)
+| where ActionType in ("FileDownloaded", "FileSyncDownloadedFull")
+| extend
+    Extension = tolower(tostring(RawEventData.SourceFileExtension)),
+    Site = tostring(RawEventData.SiteUrl)
 | summarize
     DownloadCount = count(),
-    TotalSizeMB = sum(FileSizeMB),
-    UniqueFiles = dcount(ObjectName),
-    FileTypes = make_set(FileExtension),
-    SensitiveFiles = countif(FileExtension in ("docx", "xlsx", "pdf", "pptx", "txt")),
-    TimeSpan = datetime_diff('minute', max(Timestamp), min(Timestamp)),
-    Sites = make_set(AdditionalFields.SiteUrl),
-    IPs = make_set(IPAddress)
-    by AccountDisplayName, bin(Timestamp, 1h)
-| where DownloadCount >= 50 or TotalSizeMB >= 500 or SensitiveFiles >= 20
-| extend ExfiltrationScore =
-    (iff(DownloadCount > 100, 4, 2) +
-     iff(TotalSizeMB > 1000, 3, 1) +
-     iff(TimeSpan < 60, 3, 0) +  // Rapid downloads
-     iff(SensitiveFiles > 50, 2, 0) +
-     iff(array_length(IPs) > 1, 1, 0) +  // Multiple IPs
-     iff(array_length(Sites) > 5, 1, 0))  // Multiple sites
-| where ExfiltrationScore >= 5
-| project
-    TimeWindow = Timestamp,
-    AccountDisplayName,
-    ExfiltrationScore,
-    DownloadCount,
-    TotalSizeMB,
-    SensitiveFiles,
-    TimeSpan,
-    FileTypes,
-    Sites,
-    IPs
-| order by ExfiltrationScore desc, DownloadCount desc
+    UniqueFiles = dcount(tostring(RawEventData.ObjectId)),
+    Documents = countif(Extension in ("docx", "xlsx", "pdf", "pptx", "txt", "csv")),
+    Extensions = make_set(Extension, 20),
+    Sites = make_set(Site, 20),
+    IPs = make_set(IPAddress, 20),
+    FirstDownload = min(Timestamp),
+    LastDownload = max(Timestamp)
+    by AccountObjectId, AccountDisplayName, TimeWindow = bin(Timestamp, 1h)
+| where DownloadCount >= 50 or Documents >= 20
+| order by DownloadCount desc
 ```
 
 ## Sharing with outsiders
 
-What one person shared within four hours: three links that open for anyone, more than ten documents, or more than twenty-five shares of any kind.
+What one person shared with people outside within four hours: three links that open for anyone, more than ten documents, or more than twenty-five shares of any kind.
 
 Reads `CloudAppEvents`. ATT&CK T1537.
 
@@ -65,51 +44,31 @@ Reads `CloudAppEvents`. ATT&CK T1537.
 // Sharing with outsiders
 CloudAppEvents
 | where Timestamp > ago(24h)
-| where Application in ("Microsoft SharePoint Online", "Microsoft OneDrive for Business")
-| where ActionType has_any ("SharingSet", "AnonymousLinkCreated", "ExternalUserAdded", "SharingInvitationCreated")
-| extend ShareType = case(
-    ActionType == "AnonymousLinkCreated", "Anonymous_Link",
-    ActionType == "SharingInvitationCreated", "External_Invitation",
-    ActionType == "ExternalUserAdded", "External_User_Added",
-    ActionType == "SharingSet", "Sharing_Permissions_Set",
-    "Other_Sharing"
-)
-| extend ExternalDomain = extract(@"@(.+)$", 1, tostring(AdditionalFields.TargetUserOrGroupName))
-| extend FileExtension = extract(@"\.([^.]+)$", 1, ObjectName)
-| where ExternalDomain !in ("company.com", "organization.org")  // Replace with your domains
+| where ActionType in ("AnonymousLinkCreated", "SharingInvitationCreated")
+    or (ActionType in ("SharingSet", "AddedToSecureLink") and tostring(RawEventData.TargetUserOrGroupType) in~ ("Guest", "Partner"))
+| extend
+    Recipient = tostring(RawEventData.TargetUserOrGroupName),
+    Extension = tolower(tostring(RawEventData.SourceFileExtension)),
+    Site = tostring(RawEventData.SiteUrl)
+| extend RecipientDomain = tolower(coalesce(
+    extract(@"(?i)_([^_@]+)#EXT#", 1, Recipient),       // a guest: name_partner.example#EXT#@company.onmicrosoft.com
+    extract(@"@(.+)$", 1, Recipient)))
 | summarize
-    SharingEvents = count(),
-    ShareTypes = make_set(ShareType),
-    ExternalDomains = make_set(ExternalDomain),
-    SharedFiles = make_set(ObjectName),
-    SensitiveFiles = countif(FileExtension in ("docx", "xlsx", "pdf", "pptx")),
-    AnonymousLinks = countif(ShareType == "Anonymous_Link"),
-    Sites = make_set(AdditionalFields.SiteUrl)
-    by AccountDisplayName, bin(Timestamp, 4h)
-| where SharingEvents >= 10 or AnonymousLinks >= 3 or SensitiveFiles >= 5
-| extend SharingRisk =
-    (iff(SharingEvents > 25, 4, 2) +
-     iff(AnonymousLinks > 5, 4, iff(AnonymousLinks > 0, 2, 0)) +
-     iff(SensitiveFiles > 10, 3, 1) +
-     iff(array_length(ExternalDomains) > 5, 2, 0) +
-     iff(ExternalDomains has_any ("gmail.com", "hotmail.com", "yahoo.com"), 1, 0))
-| where SharingRisk >= 5
-| project
-    TimeWindow = Timestamp,
-    AccountDisplayName,
-    SharingRisk,
-    SharingEvents,
-    AnonymousLinks,
-    SensitiveFiles,
-    ShareTypes,
-    ExternalDomains,
-    Sites
-| order by SharingRisk desc, SharingEvents desc
+    Shares = count(),
+    AnonymousLinks = countif(ActionType == "AnonymousLinkCreated"),
+    Documents = countif(Extension in ("docx", "xlsx", "pdf", "pptx", "csv")),
+    Actions = make_set(ActionType),
+    RecipientDomains = make_set_if(RecipientDomain, isnotempty(RecipientDomain), 20),
+    Files = make_set(tostring(RawEventData.SourceFileName), 20),
+    Sites = make_set(Site, 20)
+    by AccountObjectId, AccountDisplayName, TimeWindow = bin(Timestamp, 4h)
+| where AnonymousLinks >= 3 or Documents > 10 or Shares > 25
+| order by AnonymousLinks desc, Shares desc
 ```
 
 ## Ransomware in shared files
 
-Within half an hour, five files with an ending such as .locked or a name such as how_to_decrypt, or a wave of renames.
+Within half an hour, five files with an ending such as .locked or a name such as how_to_decrypt, or twenty renames.
 
 Reads `CloudAppEvents`. ATT&CK T1486.
 
@@ -117,99 +76,60 @@ Reads `CloudAppEvents`. ATT&CK T1486.
 // Ransomware in shared files
 CloudAppEvents
 | where Timestamp > ago(6h)
-| where Application in ("Microsoft SharePoint Online", "Microsoft OneDrive for Business")
-| where ActionType in ("FileModified", "FileRenamed", "FileDeleted", "FileUploaded")
-| extend FileExtension = extract(@"\.([^.]+)$", 1, ObjectName)
-| extend SuspiciousExtension = FileExtension in~ (
-    "encrypted", "locked", "crypto", "crypt", "enc", "lock",
-    "xxx", "zzz", "aaa", "micro", "teslacrypt", "locky",
-    "cerber", "dharma", "maze", "ryuk", "revil"
-)
-| extend RansomwareFileName = ObjectName has_any (
-    "readme", "decrypt", "ransom", "recovery", "unlock",
-    "how_to_decrypt", "restore_files", "files_encrypted"
-)
+| where ActionType in ("FileUploaded", "FileModified", "FileRenamed", "FileMoved", "FileCopied", "FileDeleted", "FileRecycled")
+| extend
+    SourceName = tostring(RawEventData.SourceFileName),
+    DestinationName = tostring(RawEventData.DestinationFileName)     // filled when a file is moved or copied
+| extend FileName = iff(isnotempty(DestinationName), DestinationName, SourceName)
+| extend Extension = tolower(extract(@"\.([^.]+)$", 1, FileName))
+| extend SuspiciousFile =
+    Extension in (
+        "encrypted", "locked", "crypto", "crypt", "enc", "lock",
+        "xxx", "zzz", "aaa", "micro", "teslacrypt", "locky",
+        "cerber", "dharma", "maze", "ryuk", "revil"
+    )
+    or FileName has_any (
+        "how_to_decrypt", "restore_files", "files_encrypted",
+        "decrypt", "ransom", "unlock_files"
+    )
 | summarize
-    TotalFileChanges = count(),
-    SuspiciousFiles = countif(SuspiciousExtension or RansomwareFileName),
-    FileTypes = make_set(FileExtension),
+    FileChanges = count(),
+    SuspiciousFiles = countif(SuspiciousFile),
     RenamedFiles = countif(ActionType == "FileRenamed"),
-    DeletedFiles = countif(ActionType == "FileDeleted"),
-    ModifiedFiles = countif(ActionType == "FileModified"),
-    TimeSpan = datetime_diff('minute', max(Timestamp), min(Timestamp)),
-    AffectedSites = dcount(AdditionalFields.SiteUrl)
-    by AccountDisplayName, bin(Timestamp, 30m)
-| where (
-    SuspiciousFiles >= 5 or
-    (RenamedFiles >= 20 and TimeSpan < 30) or
-    (ModifiedFiles >= 50 and TimeSpan < 60)
-)
-| extend RansomwareScore =
-    (iff(SuspiciousFiles > 10, 5, iff(SuspiciousFiles > 0, 3, 0)) +
-     iff(RenamedFiles > 50, 4, iff(RenamedFiles > 20, 2, 0)) +
-     iff(TimeSpan < 15, 3, iff(TimeSpan < 30, 2, 0)) +
-     iff(DeletedFiles > 10, 2, 0) +
-     iff(AffectedSites > 1, 1, 0))
-| where RansomwareScore >= 5
-| project
-    TimeWindow = Timestamp,
-    AccountDisplayName,
-    RansomwareScore,
-    TotalFileChanges,
-    SuspiciousFiles,
-    RenamedFiles,
-    DeletedFiles,
-    TimeSpan,
-    AffectedSites,
-    FileTypes
-| order by RansomwareScore desc, TotalFileChanges desc
+    DeletedFiles = countif(ActionType in ("FileDeleted", "FileRecycled")),
+    Extensions = make_set_if(Extension, SuspiciousFile, 20),
+    Sites = make_set(tostring(RawEventData.SiteUrl), 20)
+    by AccountObjectId, AccountDisplayName, TimeWindow = bin(Timestamp, 30m)
+| where SuspiciousFiles >= 5 or RenamedFiles >= 20
+| order by SuspiciousFiles desc, RenamedFiles desc
 ```
 
 ## Files leaving by way of Teams
 
-Twenty actions, ten uploads or five documents within two hours, in chats that include someone from outside. One more sign, such as a free mail address, brings the person into the list.
+Five files or more that one person gave to people outside within two hours by way of a chat in Teams.
 
 Reads `CloudAppEvents`. ATT&CK T1567.
+
+**Keep in mind.** Teams keeps the files of a chat in the OneDrive of the sender, in the folder `Microsoft Teams Chat Files`, and shares them from there. That sharing is what the query sees. Files put in a channel are in the site of the team, and the query on sharing with outsiders covers them.
 
 ```kql
 // Files leaving by way of Teams
 CloudAppEvents
 | where Timestamp > ago(24h)
-| where Application == "Microsoft Teams"
-| where ActionType in ("FileUploaded", "FileShared", "MessageSent", "ChatCreated")
-| extend FileExtension = extract(@"\.([^.]+)$", 1, ObjectName)
-| extend ExternalUser = iff(AdditionalFields.ParticipantInfo has "@",
-                           extract(@"@(.+)$", 1, tostring(AdditionalFields.ParticipantInfo)), "")
-| where ExternalUser !in ("", "company.com", "organization.org")  // Replace with your domains
+| where ActionType in ("AnonymousLinkCreated", "SharingInvitationCreated")
+    or (ActionType in ("SharingSet", "AddedToSecureLink") and tostring(RawEventData.TargetUserOrGroupType) in~ ("Guest", "Partner"))
+| extend FilePath = tostring(RawEventData.ObjectId)
+| where url_decode(FilePath) has "Microsoft Teams Chat Files"
+| extend Recipient = tostring(RawEventData.TargetUserOrGroupName)
 | summarize
-    Activities = count(),
-    FileUploads = countif(ActionType == "FileUploaded"),
-    FilesShared = countif(ActionType == "FileShared"),
-    Messages = countif(ActionType == "MessageSent"),
-    ExternalDomains = make_set(ExternalUser),
-    FileTypes = make_set(FileExtension),
-    SensitiveFiles = countif(FileExtension in ("docx", "xlsx", "pdf", "pptx", "zip")),
-    Chats = dcount(AdditionalFields.ChatName)
-    by AccountDisplayName, bin(Timestamp, 2h)
-| where Activities >= 20 or FileUploads >= 10 or SensitiveFiles >= 5
-| extend TeamsExfilRisk =
-    (iff(FileUploads > 20, 4, 2) +
-     iff(SensitiveFiles > 10, 3, 1) +
-     iff(array_length(ExternalDomains) > 3, 2, 0) +
-     iff(ExternalDomains has_any ("gmail.com", "outlook.com", "yahoo.com"), 1, 0) +
-     iff(Chats > 5, 1, 0))
-| where TeamsExfilRisk >= 4
-| project
-    TimeWindow = Timestamp,
-    AccountDisplayName,
-    TeamsExfilRisk,
-    Activities,
-    FileUploads,
-    SensitiveFiles,
-    ExternalDomains,
-    FileTypes,
-    Chats
-| order by TeamsExfilRisk desc, FileUploads desc
+    Files = dcount(FilePath),
+    FileNames = make_set(tostring(RawEventData.SourceFileName), 20),
+    Recipients = make_set_if(Recipient, isnotempty(Recipient), 20),
+    FirstShare = min(Timestamp),
+    LastShare = max(Timestamp)
+    by AccountObjectId, AccountDisplayName, TimeWindow = bin(Timestamp, 2h)
+| where Files >= 5
+| order by Files desc
 ```
 
 ## Guests in Teams
@@ -222,82 +142,69 @@ Reads `CloudAppEvents`. ATT&CK T1199.
 // Guests in Teams
 CloudAppEvents
 | where Timestamp > ago(24h)
-| where Application == "Microsoft Teams"
-| where ActionType in ("MemberAdded", "GuestAdded", "TeamCreated", "ChannelCreated")
-| extend GuestUser = iff(AdditionalFields.Members has "#EXT#",
-                        extract(@"([^#]+)#EXT#", 1, tostring(AdditionalFields.Members)), "")
-| extend ExternalDomain = extract(@"@(.+)_", 1, GuestUser)
-| where isnotempty(GuestUser) or ActionType in ("TeamCreated", "ChannelCreated")
+| where ActionType in ("MemberAdded", "TeamCreated", "ChannelAdded")
+| extend Members = tostring(RawEventData.Members)
+| extend GuestDomains = extract_all(@"(?i)_([^_@""]+)#EXT#", Members)       // name_partner.example#EXT#@company.onmicrosoft.com
+| extend Guests = coalesce(array_length(GuestDomains), 0)
+| where Guests > 0 or ActionType in ("TeamCreated", "ChannelAdded")
 | summarize
-    ExternalActivities = count(),
-    GuestsAdded = countif(ActionType == "GuestAdded"),
+    Actions = count(),
+    GuestsAdded = sum(Guests),
     TeamsCreated = countif(ActionType == "TeamCreated"),
-    ChannelsCreated = countif(ActionType == "ChannelCreated"),
-    ExternalDomains = make_set(ExternalDomain),
-    Teams = make_set(AdditionalFields.TeamName)
-    by AccountDisplayName, bin(Timestamp, 4h)
-| where GuestsAdded >= 5 or TeamsCreated >= 3 or ExternalActivities >= 10
-| extend ExternalAccessRisk =
-    (iff(GuestsAdded > 10, 4, 2) +
-     iff(TeamsCreated > 5, 3, 1) +
-     iff(array_length(ExternalDomains) > 5, 2, 0) +
-     iff(ExternalDomains has_any ("gmail.com", "outlook.com"), 1, 0))
-| where ExternalAccessRisk >= 3
-| project
-    TimeWindow = Timestamp,
-    AccountDisplayName,
-    ExternalAccessRisk,
-    GuestsAdded,
-    TeamsCreated,
-    ChannelsCreated,
-    ExternalDomains,
-    Teams
-| order by ExternalAccessRisk desc, GuestsAdded desc
+    ChannelsAdded = countif(ActionType == "ChannelAdded"),
+    GuestDomains = make_set(GuestDomains, 20),
+    Teams = make_set(tostring(RawEventData.TeamName), 20)
+    by AccountObjectId, AccountDisplayName, TimeWindow = bin(Timestamp, 4h)
+| where GuestsAdded >= 5 or TeamsCreated >= 3 or Actions >= 10
+| order by GuestsAdded desc, Actions desc
 ```
 
 ## Forwarding and transport rules
 
-An inbox rule or a transport rule that sends mail out. A transport rule applies to the whole organisation, so it scores higher.
+An inbox rule, a setting of a mailbox or a transport rule that sends mail out. A transport rule applies to the whole organisation, so it scores higher.
 
 Reads `CloudAppEvents`, `SigninLogs`. ATT&CK T1114.003.
 
-**Worth changing.** The display name of an account is not its sign-in name, so the join finds nobody. Join `AccountObjectId` with `UserId`.
+**Keep in mind.** The sign-in log is joined only to say whether the person had a risky sign-in that day, and that needs Entra ID P2. Without a Sentinel workspace take the `join` out.
 
 ```kql
 // Forwarding and transport rules
 CloudAppEvents
 | where Timestamp > ago(24h)
-| where Application == "Microsoft Exchange Online"
-| where ActionType in ("New-InboxRule", "Set-InboxRule", "New-TransportRule")
-| extend RuleName = tostring(AdditionalFields.Parameters[0].Value)
-| extend ForwardTo = tostring(AdditionalFields.Parameters[1].Value)
-| extend RuleConditions = tostring(AdditionalFields.Parameters[2].Value)
-| extend ExternalDomain = extract(@"@(.+)$", 1, ForwardTo)
-| where ExternalDomain !in ("company.com", "organization.org")  // Replace with your domains
+| where ActionType in ("New-InboxRule", "Set-InboxRule", "Set-Mailbox", "New-TransportRule", "Set-TransportRule")
+| mv-apply P = RawEventData.Parameters on (
+    summarize Parameters = make_bag(bag_pack(tostring(P.Name), tostring(P.Value)))
+)
+| extend RuleName = tostring(Parameters.Name)
+| extend SendsTo = strcat_delim(" ",
+    tostring(Parameters.ForwardTo), tostring(Parameters.RedirectTo), tostring(Parameters.ForwardAsAttachmentTo),        // an inbox rule
+    tostring(Parameters.ForwardingSmtpAddress),                                                                         // a mailbox
+    tostring(Parameters.RedirectMessageTo), tostring(Parameters.BlindCopyTo), tostring(Parameters.CopyTo), tostring(Parameters.AddToRecipients))   // a transport rule
+| extend Domain = tolower(extract(@"@([A-Za-z0-9.-]+\.[A-Za-z]{2,})", 1, SendsTo))
+| where isnotempty(Domain) and Domain != "company.com"      // your domain
 | join kind=leftouter (
     SigninLogs
     | where TimeGenerated > ago(24h)
     | where RiskLevelDuringSignIn in ("high", "medium")
-    | summarize RiskyLogins = count() by UserPrincipalName
-) on $left.AccountDisplayName == $right.UserPrincipalName
-| extend ForwardingRisk =
-    (iff(ExternalDomain in ("gmail.com", "outlook.com", "yahoo.com"), 3, 1) +
-     iff(RuleName has_any (".", " ", "temp", "test") or strlen(RuleName) < 5, 2, 0) +
-     iff(RuleConditions has_any ("all", "*", ""), 2, 0) +  // Rules that forward all emails
-     iff(RiskyLogins > 0, 2, 0) +
-     iff(ActionType == "New-TransportRule", 3, 1))  // Organization-wide rules are riskier
-| where ForwardingRisk >= 3
+    | summarize RiskySignIns = count() by UserId
+) on $left.AccountObjectId == $right.UserId
+| extend Risk =
+    iff(Domain in ("gmail.com", "outlook.com", "hotmail.com", "yahoo.com"), 3, 1)
+    + iff(ActionType in ("New-TransportRule", "Set-TransportRule"), 3, 1)
+    + iff(ActionType has "InboxRule" and strlen(RuleName) < 3, 2, 0)
+    + iff(RiskySignIns > 0, 2, 0)
 | project
     Timestamp,
     AccountDisplayName,
+    ActionType,
     RuleName,
-    ForwardTo,
-    ExternalDomain,
-    RuleConditions,
-    ForwardingRisk,
-    RiskyLogins,
-    ActionType
-| order by ForwardingRisk desc, Timestamp desc
+    SendsTo,
+    Domain,
+    Risk,
+    RiskySignIns,
+    IPAddress,
+    CountryCode
+| order by Risk desc, Timestamp desc
 ```
 
 ## Access to someone else’s mailbox
@@ -306,237 +213,188 @@ Full access, or the right to send in another person’s name, given on a mailbox
 
 Reads `CloudAppEvents`. ATT&CK T1098.002, T1114.002.
 
+**Keep in mind.** Microsoft’s own maintenance leaves such records too, under a system account.
+
 ```kql
 // Access to someone else’s mailbox
+let OpensOthers = CloudAppEvents
+    | where Timestamp > ago(7d)
+    | where ActionType == "MailItemsAccessed"
+    | extend Reader = tolower(tostring(RawEventData.UserId)), Owner = tolower(tostring(RawEventData.MailboxOwnerUPN))
+    | where isnotempty(Owner) and Owner != Reader
+    | summarize OtherMailboxesOpened = dcount(Owner) by Reader;
 CloudAppEvents
 | where Timestamp > ago(24h)
-| where Application == "Microsoft Exchange Online"
 | where ActionType in ("Add-MailboxPermission", "Add-RecipientPermission", "Set-Mailbox")
-| extend TargetMailbox = tostring(AdditionalFields.Parameters[0].Value)
-| extend GrantedTo = tostring(AdditionalFields.Parameters[1].Value)
-| extend PermissionType = tostring(AdditionalFields.Parameters[2].Value)
-| where PermissionType has_any ("FullAccess", "SendAs", "SendOnBehalfOf", "ReadPermission")
-| join kind=leftouter (
-    CloudAppEvents
-    | where Timestamp > ago(7d)
-    | where Application == "Microsoft Exchange Online"
-    | where ActionType == "MailItemsAccessed"
-    | where AdditionalFields.MailboxOwnerUPN != AccountDisplayName  // Accessing someone else's mailbox
-    | summarize SuspiciousAccess = count() by AccountDisplayName
-) on $left.GrantedTo == $right.AccountDisplayName
-| extend PermissionRisk =
-    (iff(PermissionType == "FullAccess", 4, 2) +
-     iff(PermissionType has_any ("SendAs", "SendOnBehalfOf"), 2, 0) +
-     iff(SuspiciousAccess > 0, 3, 0) +
-     iff(TargetMailbox has_any ("ceo", "cfo", "admin", "exec"), 2, 0) +
-     iff(GrantedTo has_any ("temp", "contractor", "external"), 1, 0))
-| where PermissionRisk >= 4
+| mv-apply P = RawEventData.Parameters on (
+    summarize Parameters = make_bag(bag_pack(tostring(P.Name), tostring(P.Value)))
+)
+| extend
+    TargetMailbox = tostring(Parameters.Identity),
+    GivenTo = tolower(coalesce(tostring(Parameters.User), tostring(Parameters.Trustee), tostring(Parameters.GrantSendOnBehalfTo))),
+    Right = iff(ActionType == "Set-Mailbox", "SendOnBehalf", tostring(Parameters.AccessRights))
+| where isnotempty(GivenTo)
+| where Right has_any ("FullAccess", "SendAs", "SendOnBehalf", "ReadPermission")
+| join kind=leftouter OpensOthers on $left.GivenTo == $right.Reader
+| extend Risk =
+    iff(Right has "FullAccess", 4, 2)
+    + iff(TargetMailbox has_any ("ceo", "cfo", "exec", "admin"), 2, 0)
+    + iff(OtherMailboxesOpened > 0, 3, 0)
+    + iff(GivenTo has_any ("temp", "contractor", "external"), 1, 0)
 | project
     Timestamp,
-    AccountDisplayName,
+    GivenBy = AccountDisplayName,
     TargetMailbox,
-    GrantedTo,
-    PermissionType,
-    PermissionRisk,
-    SuspiciousAccess
-| order by PermissionRisk desc, Timestamp desc
+    GivenTo,
+    Right,
+    Risk,
+    OtherMailboxesOpened,
+    IPAddress
+| order by Risk desc, Timestamp desc
 ```
 
 ## Today against the last month
 
-Each person’s day compared with their last thirty: volume, new apps, new countries, addresses and work at night.
+Each person’s day compared with their twenty-nine days before: volume, new apps, new countries, addresses, deletions and exports, and work at night.
 
 Reads `CloudAppEvents`. ATT&CK T1078.004.
 
 ```kql
 // Today against the last month
 let UserBaseline = CloudAppEvents
-| where Timestamp > ago(30d)
-| summarize
-    AvgDailyActivities = count() / 30,
-    CommonApps = make_set(Application),
-    CommonIPs = dcount(IPAddress),
-    CommonCountries = make_set(AdditionalFields.ClientCountry)
-    by AccountDisplayName;
+    | where Timestamp between (ago(30d) .. ago(1d))
+    | where isnotempty(AccountObjectId)
+    | summarize
+        ActionsPerDay = count() / 29.0,
+        UsualApps = make_set(Application),
+        UsualCountries = make_set(CountryCode),
+        UsualIPs = dcount(IPAddress)
+        by AccountObjectId;
 CloudAppEvents
-| where Timestamp > ago(24h)
+| where Timestamp > ago(1d)
+| where isnotempty(AccountObjectId)
+| extend Hour = datetime_part("hour", Timestamp + 3h)
 | summarize
-    TodayActivities = count(),
+    TodayActions = count(),
     TodayApps = make_set(Application),
+    TodayCountries = make_set(CountryCode),
     TodayIPs = dcount(IPAddress),
-    TodayCountries = make_set(AdditionalFields.ClientCountry),
-    AfterHours = countif(datetime_part("hour", Timestamp) > 20 or datetime_part("hour", Timestamp) < 6),
-    HighRiskActions = countif(ActionType has_any ("Delete", "Export", "Download", "Share"))
-    by AccountDisplayName
-| join kind=inner UserBaseline on AccountDisplayName
+    AfterHours = countif(Hour < 6 or Hour >= 20),
+    RiskyActions = countif(ActionType matches regex @"(?i)delete|export|download|shar")
+    by AccountObjectId, AccountDisplayName
+| join kind=inner UserBaseline on AccountObjectId
 | extend
-    VolumeAnomaly = iff(TodayActivities > (AvgDailyActivities * 5), 3, 0),
-    AppAnomaly = array_length(set_difference(TodayApps, CommonApps)) * 2,
-    LocationAnomaly = array_length(set_difference(TodayCountries, CommonCountries)) * 2,
-    IPAnomaly = iff(TodayIPs > (CommonIPs * 3), 2, 0)
-| extend CloudAnomalyScore =
-    VolumeAnomaly + AppAnomaly + LocationAnomaly + IPAnomaly +
-    (AfterHours / 5) + (HighRiskActions / 3)
-| where CloudAnomalyScore >= 5
+    NewApps = set_difference(TodayApps, UsualApps),
+    NewCountries = set_difference(TodayCountries, UsualCountries)
+| extend Score =
+    iff(TodayActions > ActionsPerDay * 5, 3, 0)
+    + array_length(NewApps) * 2
+    + array_length(NewCountries) * 2
+    + iff(TodayIPs > UsualIPs * 3, 2, 0)
+    + iff(RiskyActions > 50, 2, 0)
+    + iff(AfterHours > 20, 2, 0)
+| where Score >= 5
 | project
     AccountDisplayName,
-    CloudAnomalyScore,
-    TodayActivities,
-    VolumeAnomaly,
-    AppAnomaly,
-    LocationAnomaly,
-    TodayApps,
-    TodayCountries,
-    HighRiskActions
-| order by CloudAnomalyScore desc
+    Score,
+    TodayActions,
+    ActionsPerDay = round(ActionsPerDay, 1),
+    NewApps,
+    NewCountries,
+    TodayIPs,
+    RiskyActions,
+    AfterHours
+| order by Score desc
 ```
 
 ## Around the DLP policy
 
 Archives, very long names, names such as copy or temp, and outside recipients, many times within two hours. These are the ways people try when a DLP policy stands in the way.
 
-Reads `CloudAppEvents`. ATT&CK T1562.001.
+Reads `CloudAppEvents`. ATT&CK T1560, T1567.
 
 ```kql
 // Around the DLP policy
 CloudAppEvents
 | where Timestamp > ago(24h)
-| where Application in ("Microsoft SharePoint Online", "Microsoft OneDrive for Business", "Microsoft Exchange Online")
-| where ActionType in ("FileShared", "FileDownloaded", "MessageSent", "FileUploaded")
-| extend FileExtension = extract(@"\.([^.]+)$", 1, ObjectName)
-| extend FileName = extract(@"([^/\\]+)$", 1, ObjectName)
-| extend SuspiciousPattern = (
-    // File name obfuscation patterns
-    FileName matches regex @".*\d{10,}.*" or  // Long numeric strings
-    FileName has_any ("temp", "tmp", "copy", "backup", "draft") or
-    strlen(FileName) > 50 or
-    // Extension manipulation
-    FileExtension in ("txt", "rtf", "csv") and FileName has_any ("confidential", "sensitive", "private") or
-    // Compression and encoding
-    FileExtension in ("zip", "rar", "7z") and ActionType in ("FileShared", "FileDownloaded")
-)
-| extend ExternalRecipient = iff(AdditionalFields.TargetUserOrGroupName has "@" and
-                                not (AdditionalFields.TargetUserOrGroupName has "company.com"),  // Replace with your domain
-                                AdditionalFields.TargetUserOrGroupName, "")
-| where SuspiciousPattern or isnotempty(ExternalRecipient)
+| where ActionType in ("FileDownloaded", "FileUploaded", "AnonymousLinkCreated", "SharingInvitationCreated", "SharingSet", "AddedToSecureLink")
+| extend
+    FileName = tostring(RawEventData.SourceFileName),
+    Extension = tolower(tostring(RawEventData.SourceFileExtension)),
+    Recipient = tostring(RawEventData.TargetUserOrGroupName)
+| extend OutsideShare =
+    ActionType in ("AnonymousLinkCreated", "SharingInvitationCreated")
+    or tostring(RawEventData.TargetUserOrGroupType) in~ ("Guest", "Partner")
+| extend OddFile =
+    Extension in ("zip", "rar", "7z")
+    or strlen(FileName) > 50
+    or FileName matches regex @"\d{10,}"
+    or FileName has_any ("temp", "tmp", "copy", "backup", "draft")
+    or (Extension in ("txt", "rtf", "csv") and FileName has_any ("confidential", "sensitive", "private"))
+| where OddFile or OutsideShare
 | summarize
-    DLPBypassAttempts = count(),
-    SuspiciousFiles = countif(SuspiciousPattern),
-    ExternalShares = countif(isnotempty(ExternalRecipient)),
-    FileTypes = make_set(FileExtension),
-    ExternalRecipients = make_set(ExternalRecipient),
-    Apps = make_set(Application)
-    by AccountDisplayName, bin(Timestamp, 2h)
-| where DLPBypassAttempts >= 10 or ExternalShares >= 3
-| extend DLPBypassRisk =
-    (iff(SuspiciousFiles > 5, 3, 1) +
-     iff(ExternalShares > 5, 3, 1) +
-     iff(array_length(ExternalRecipients) > 3, 2, 0) +
-     iff(FileTypes has_any ("zip", "rar", "7z"), 2, 0))
-| where DLPBypassRisk >= 3
-| project
-    TimeWindow = Timestamp,
-    AccountDisplayName,
-    DLPBypassRisk,
-    DLPBypassAttempts,
-    SuspiciousFiles,
-    ExternalShares,
-    FileTypes,
-    ExternalRecipients
-| order by DLPBypassRisk desc, DLPBypassAttempts desc
+    Actions = count(),
+    OddFiles = countif(OddFile),
+    OutsideShares = countif(OutsideShare),
+    Files = make_set_if(FileName, OddFile, 20),
+    Recipients = make_set_if(Recipient, OutsideShare and isnotempty(Recipient), 20)
+    by AccountObjectId, AccountDisplayName, TimeWindow = bin(Timestamp, 2h)
+| where Actions >= 10 or (OddFiles > 0 and OutsideShares >= 3)
+| order by OutsideShares desc, OddFiles desc
 ```
 
 ## Power BI, Power Apps and Power Automate
 
-Exported reports and connections to HTTP, SQL and other outside sources by one person within four hours, scored together.
+Exported reports, and flows made or changed that use a connector to the outside such as HTTP or SQL, by one person within four hours, scored together.
 
 Reads `CloudAppEvents`. ATT&CK T1020.
+
+**Keep in mind.** The audit log says when a flow is made, changed or shared, and which connectors it has. It does not say when a flow runs or what it carried.
 
 ```kql
 // Power BI, Power Apps and Power Automate
 CloudAppEvents
 | where Timestamp > ago(24h)
-| where Application in ("Microsoft Power Apps", "Microsoft Power Automate", "Microsoft Power BI")
-| where ActionType in ("ViewReport", "ExportReport", "CreateApp", "RunFlow", "AccessDataSource")
-| extend ExternalConnector = AdditionalFields.ConnectorName
-| extend DataSource = AdditionalFields.DataSourceName
-| where ExternalConnector has_any ("HTTP", "SQL", "SharePoint", "OneDrive", "Outlook") or
-      DataSource has_any ("External", "API", "Database")
+| extend Connectors = tostring(RawEventData.FlowConnectorNames)
+| extend
+    IsExport = ActionType in ("ExportReport", "ExportArtifact", "ExportTile", "ExportDataflow", "DownloadReport"),
+    IsOutsideFlow = Connectors has_any ("HTTP", "SQL", "FTP", "SFTP", "Gmail", "Dropbox", "Google")
+| where IsExport or IsOutsideFlow
 | summarize
-    PowerPlatformActivities = count(),
-    ReportExports = countif(ActionType == "ExportReport"),
-    ExternalConnections = countif(ExternalConnector has_any ("HTTP", "SQL")),
-    DataSources = make_set(DataSource),
-    Apps = make_set(AdditionalFields.AppName),
-    Connectors = make_set(ExternalConnector)
-    by AccountDisplayName, bin(Timestamp, 4h)
-| where PowerPlatformActivities >= 20 or ReportExports >= 5 or ExternalConnections >= 3
-| extend PowerPlatformRisk =
-    (iff(ReportExports > 10, 4, 2) +
-     iff(ExternalConnections > 5, 3, 1) +
-     iff(array_length(DataSources) > 5, 2, 0) +
-     iff(Connectors has_any ("HTTP", "SQL", "API"), 2, 0))
-| where PowerPlatformRisk >= 4
-| project
-    TimeWindow = Timestamp,
-    AccountDisplayName,
-    PowerPlatformRisk,
-    PowerPlatformActivities,
-    ReportExports,
-    ExternalConnections,
-    DataSources,
-    Apps,
-    Connectors
-| order by PowerPlatformRisk desc, ReportExports desc
+    Exports = countif(IsExport),
+    OutsideFlows = countif(IsOutsideFlow),
+    Reports = make_set_if(tostring(RawEventData.ReportName), IsExport, 20),
+    Connectors = make_set_if(Connectors, IsOutsideFlow, 20)
+    by AccountObjectId, AccountDisplayName, TimeWindow = bin(Timestamp, 4h)
+| extend Score = Exports + OutsideFlows * 2
+| where Score >= 5
+| order by Score desc
 ```
 
 ## One line for each person
 
-Downloads, shares, guests, rules and exports in one day, counted for each person across all the services. Ten bring the person into the list.
+Downloads, shares with outsiders, guests, mailbox rules and exports in one day, counted for each person across all the services. Ten bring the person into the list.
 
 Reads `CloudAppEvents`.
 
 ```kql
 // One line for each person
-let SharePointRisks = CloudAppEvents
-| where Timestamp > ago(24h) and Application in ("Microsoft SharePoint Online", "Microsoft OneDrive for Business")
-| where ActionType in ("FileDownloaded", "FileShared", "AnonymousLinkCreated")
-| summarize SharePointRiskEvents = count() by AccountDisplayName;
-let TeamsRisks = CloudAppEvents
-| where Timestamp > ago(24h) and Application == "Microsoft Teams"
-| where ActionType in ("FileUploaded", "GuestAdded", "ExternalUserAdded")
-| summarize TeamsRiskEvents = count() by AccountDisplayName;
-let ExchangeRisks = CloudAppEvents
-| where Timestamp > ago(24h) and Application == "Microsoft Exchange Online"
-| where ActionType in ("New-InboxRule", "Add-MailboxPermission", "MailItemsAccessed")
-| summarize ExchangeRiskEvents = count() by AccountDisplayName;
-let PowerPlatformRisks = CloudAppEvents
-| where Timestamp > ago(24h) and Application in ("Microsoft Power Apps", "Microsoft Power BI")
-| where ActionType in ("ExportReport", "CreateApp", "AccessDataSource")
-| summarize PowerPlatformRiskEvents = count() by AccountDisplayName;
 CloudAppEvents
 | where Timestamp > ago(24h)
-| summarize TotalCloudActivities = count() by AccountDisplayName
-| join kind=fullouter SharePointRisks on AccountDisplayName
-| join kind=fullouter TeamsRisks on AccountDisplayName
-| join kind=fullouter ExchangeRisks on AccountDisplayName
-| join kind=fullouter PowerPlatformRisks on AccountDisplayName
-| extend
-    SharePointRisk = coalesce(SharePointRiskEvents, 0),
-    TeamsRisk = coalesce(TeamsRiskEvents, 0),
-    ExchangeRisk = coalesce(ExchangeRiskEvents, 0),
-    PowerPlatformRisk = coalesce(PowerPlatformRiskEvents, 0)
-| extend OverallCloudRisk = SharePointRisk + TeamsRisk + ExchangeRisk + PowerPlatformRisk
-| where OverallCloudRisk >= 10
-| project
-    AccountDisplayName = coalesce(AccountDisplayName, AccountDisplayName1, AccountDisplayName2, AccountDisplayName3, AccountDisplayName4),
-    OverallCloudRisk,
-    TotalCloudActivities,
-    SharePointRisk,
-    TeamsRisk,
-    ExchangeRisk,
-    PowerPlatformRisk
-| order by OverallCloudRisk desc
+| where isnotempty(AccountObjectId)
+| summarize
+    AllActions = count(),
+    Downloads = countif(ActionType in ("FileDownloaded", "FileSyncDownloadedFull")),
+    OutsideShares = countif(ActionType in ("AnonymousLinkCreated", "SharingInvitationCreated")
+        or (ActionType in ("SharingSet", "AddedToSecureLink") and tostring(RawEventData.TargetUserOrGroupType) in~ ("Guest", "Partner"))),
+    GuestsAdded = countif(ActionType == "MemberAdded" and tostring(RawEventData.Members) has "#EXT#"),
+    MailboxRules = countif(ActionType in ("New-InboxRule", "Set-InboxRule", "Add-MailboxPermission")),
+    Exports = countif(ActionType in ("ExportReport", "ExportArtifact", "ExportTile", "ExportDataflow", "DownloadReport"))
+    by AccountObjectId, AccountDisplayName
+| extend Total = Downloads + OutsideShares + GuestsAdded + MailboxRules + Exports
+| where Total >= 10
+| project-away AccountObjectId
+| order by Total desc
 ```
 
 ## Busy in SharePoint
@@ -548,9 +406,9 @@ Reads `CloudAppEvents`.
 ```kql
 // Busy in SharePoint
 CloudAppEvents
-| where Timestamp > ago(1h)  // Appropriate time window for detection rules
-| where Application == "Microsoft SharePoint Online"  // Filter early on indexed fields
-| where ActionType in ("FileDownloaded", "FileShared")  // Specific action types
-| summarize count() by AccountDisplayName, bin(Timestamp, 10m)
-| where count_ > 10  // Threshold-based filtering
+| where Timestamp > ago(1h)
+| where ActionType in ("FileDownloaded", "SharingSet", "SharingInvitationCreated", "AnonymousLinkCreated")
+| summarize Actions = count() by AccountDisplayName, ActionType, bin(Timestamp, 10m)
+| where Actions > 10
+| order by Actions desc
 ```
