@@ -1,13 +1,12 @@
-<!-- logo -->
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="about/logo-dark.svg">
-    <img src="about/logo.svg" height="84" alt="M365-Defender-Hunting">
-  </picture>
-</p>
-<!-- /logo -->
+# <img src="about/mark.svg" width="36" height="36" alt="" align="center"> M365-Defender-Hunting
 
-# M365-Defender-Hunting
+<!-- film -->
+![Ten seconds of a query that reads ten sign-ins line by line: one account is left, in two countries within 39 minutes](about/flow.gif)
+
+Ready queries for finding an attacker in Defender and Sentinel.
+
+**[How it works](https://github.3li.info/m365-defender-hunting/)** | [بالعربية](#بالعربية)
+<!-- /film -->
 
 Fifty-six queries that look for an attack in the logs of Microsoft Defender XDR and Microsoft Sentinel: on ATMs and SWIFT servers, in mail, in sign-ins, in shared files, and from groups that work against the Arabian Gulf. They are written in KQL and sorted by the place where an attack leaves its trace.
 
@@ -161,37 +160,31 @@ Making a rule needs the Security Administrator role, or the permission Security 
 To send a query or a correction, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 <!-- about -->
-## The author and the book
+## In my textbook
 
-<a href="https://cyberingulf.3li.info/"><img src="about/books-en.webp" width="360" align="right" alt="The two books standing side by side, the English textbook in front and the Arabic reference behind it"></a>
+<a href="https://cyberingulf.3li.info/"><img src="about/books-en.webp" width="280" align="right" alt="The two books standing side by side, the English textbook in front and the Arabic reference behind it"></a>
 
-M365-Defender-Hunting is by [Ali AlEnezi](https://3li.info), a senior security architect in Kuwait who leads security architecture at one of the largest financial institutions in the country and chairs cybersecurity risk committees in the financial sector in Kuwait and the Arabian Gulf.
+Exercise 19.1 of my textbook, [Cybersecurity in the Gulf](https://cyberingulf.3li.info/), asks for a technique, the data that shows it and the logic that finds it. These queries are worked answers.
 
-Its information is used to update his textbook, [Cybersecurity in the Gulf](https://cyberingulf.3li.info/). These queries show what Exercise 19.1 asks for, a technique with its data source and its detection logic, and they change when Microsoft changes a table or a new technique appears. It adds:
-
-- What ATMs, payment terminals and SWIFT servers show in the logs, although the payments themselves do not appear there (chapter 17, Financial Services Security)
-- Written hunts, each with its hypothesis, its data source and a known technique (chapter 19, Security Operations, Threat Intelligence and Incident Response)
-- Mistakes that bring an empty answer from a query that looks right, such as comparing minutes with hours or an address with a range (chapter 19, Security Operations, Threat Intelligence and Incident Response)
+M365-Defender-Hunting is the work of [Ali AlEnezi](https://3li.info), a senior security architect in Kuwait. [My other tools](https://github.3li.info/)
 
 <br clear="both">
 
 <div dir="rtl">
 
-## عن الأداة والكتاب
+## بالعربية
 
-<a href="https://gulfcyber.3li.info/"><img src="about/books-ar.webp" width="360" align="left" alt="الكتابان واقفان جنبا إلى جنب، المرجع العربي في الأمام والكتاب الإنجليزي خلفه"></a>
+<!-- film-ar -->
+استعلامات جاهزة تبحث بها عن المهاجم في Defender وSentinel.
 
-ستة وخمسون استعلاما بلغة KQL يبحث بها المحلل عن أثر الهجوم في سجلات Microsoft Defender وMicrosoft Sentinel، من أجهزة الصراف والبريد إلى تسجيل الدخول والملفات المشتركة.
+**[شرحها](https://github.3li.info/m365-defender-hunting/ar/)**
+<!-- /film-ar -->
 
-الأداة من إعداد [علي العنزي](https://3li.info)، وهو مهندس وقيادي في أمن المعلومات يقود هندسة الأمن في إحدى كبرى المؤسسات المالية في الكويت، ويرأس لجانا لمخاطر الأمن السيبراني في القطاع المالي في الكويت والخليج العربي.
+<a href="https://gulfcyber.3li.info/"><img src="about/books-ar.webp" width="280" align="left" alt="الكتابان واقفان جنبا إلى جنب، المرجع العربي في الأمام والكتاب الإنجليزي خلفه"></a>
 
-تستخدم معلومات الأداة في تحديث كتابه [«المرجع الخليجي الشامل في الأمن السيبراني»](https://gulfcyber.3li.info/).
+يطلب تمرين الصيد في فصل المراقبة من كتابي [«المرجع الخليجي الشامل في الأمن السيبراني»](https://gulfcyber.3li.info/) فرضية والبيانات التي تختبرها، وهذه الاستعلامات حلول مكتوبة له.
 
-يطلب تمرين الصيد في فصل المراقبة فرضية والبيانات التي تختبرها، وهذه الاستعلامات حلول مكتوبة له تتغير كلما غيرت مايكروسوفت جدولا أو ظهر أسلوب هجوم جديد.
-
-- ما يظهر في سجلات أجهزة الصراف ونقاط البيع وخوادم SWIFT، مع أن المعاملات نفسها لا تظهر فيها (الفصل 8، أمن الأنظمة ونقاط النهاية)
-- استعلامات صيد مكتوبة، لكل منها فرضية ومصدر بيانات وأسلوب هجوم معروف (الفصل 14، مراقبة الأمن والعمليات الأمنية)
-- أخطاء تعيد الاستعلام فارغا وهو يبدو سليما، كأن تقارن دقائق بساعات أو عنوانا بنطاق (الفصل 14، مراقبة الأمن والعمليات الأمنية)
+&rlm;M365-Defender-Hunting من عمل [علي العنزي](https://3li.info)، وهو مهندس وقيادي في أمن المعلومات في الكويت، و[هذه بقية أدواتي](https://github.3li.info/ar/).
 
 <br clear="both">
 
